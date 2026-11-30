@@ -271,7 +271,10 @@ try {
     // The administration lists the state; the switch is there.
     await A.page.goto("/admin");
     await A.page.getByText("MFA obligatoire pour les administrateurs").waitFor();
-    ok((await A.page.locator(".admin-user", { hasText: "Bob" }).getByText("MFA", { exact: true }).count()) === 1, "administration : le MFA de Bob est signalé dans la liste, le réglage « obligatoire » est proposé");
+    // The list arrives after the settings: wait for the badge rather than counting at once.
+    const bobMfa = A.page.locator(".admin-user", { hasText: "Bob" }).getByText("MFA", { exact: true });
+    const shown = await bobMfa.waitFor({ timeout: 15000 }).then(() => true, () => false);
+    ok(shown && (await bobMfa.count()) === 1, "administration : le MFA de Bob est signalé dans la liste, le réglage « obligatoire » est proposé");
     await noConsoleErrors("connexions avec code : aucune erreur console");
 
     // Turn it off again with a backup code (the rest of the suite signs Bob in with a password only).
