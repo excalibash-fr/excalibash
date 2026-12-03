@@ -134,11 +134,34 @@ export function TerminalEmbed({ session, terminalId, active, collapsed, title, i
     searchRef.current = search;
     const resultsSub = search.onDidChangeResults((r) => setResults({ index: r.resultIndex, count: r.resultCount }));
     // Ctrl+Shift+F opens the search bar instead of reaching the shell.
+    // Copy: Ctrl+Shift+C (never the browser's inspector), Cmd+C, and Ctrl+C when text is selected.
+    // Paste (Ctrl+V, Ctrl+Shift+V, Cmd+V) stays on the native paste event, which xterm handles.
+    const copySelection = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const text = term.getSelection();
+      if (text) navigator.clipboard.writeText(text).catch((err) => toast.error(err));
+    };
     term.attachCustomKeyEventHandler((e) => {
-      if (e.type === "keydown" && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyF") {
+      if (e.type !== "keydown") return true;
+      if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyF") {
         e.preventDefault();
         setSearchOpen(true);
         searchInput.current?.select();
+        return false;
+      }
+      if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyC") {
+        copySelection(e);
+        return false;
+      }
+      if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.code === "KeyC" && term.hasSelection()) {
+        copySelection(e);
+        return false;
+      }
+      // Plain Ctrl+C: copy when there is a selection (and drop it), otherwise ^C goes to the shell.
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyC" && term.hasSelection()) {
+        copySelection(e);
+        term.clearSelection();
         return false;
       }
       return true;
@@ -269,6 +292,48 @@ export function TerminalEmbed({ session, terminalId, active, collapsed, title, i
     for (const ev of events) el.addEventListener(ev, stop);
     return () => {
       for (const ev of events) el.removeEventListener(ev, stop);
+    };
+  }, []);
+
+  // Excalidraw copies / cuts / pastes from a listener on `document` as soon as its container holds the
+  // focus, which is the case while a window is active: the selected shell text would be replaced by the
+  // element's JSON. A capture listener on `document` runs first and keeps these events away from it.
+  useEffect(() => {
+    const mine = (e: Event) => {
+      const t = e.target as Node | null;
+      return !collapsedRef.current && (!!rootRef.current?.contains(t) || (activeRef.current && !(t instanceof HTMLElement && (t.closest(".term") || t.closest("input, textarea, [contenteditable]")))));
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      if (!mine(e)) return;
+      const term = termRef.current;
+      if (term?.hasSelection()) {
+        e.clipboardData?.setData("text/plain", term.getSelection());
+        e.preventDefault();
+      }
+      e.stopPropagation();
+    };
+    const onCut = (e: ClipboardEvent) => {
+      if (!mine(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (!mine(e)) return;
+      e.stopPropagation();
+      // Pasted while the focus is elsewhere in the canvas: send it to the shell ourselves.
+      if (!rootRef.current?.contains(e.target as Node)) {
+        e.preventDefault();
+        const text = e.clipboardData?.getData("text");
+        if (text) termRef.current?.paste(text);
+      }
+    };
+    document.addEventListener("copy", onCopy, true);
+    document.addEventListener("cut", onCut, true);
+    document.addEventListener("paste", onPaste, true);
+    return () => {
+      document.removeEventListener("copy", onCopy, true);
+      document.removeEventListener("cut", onCut, true);
+      document.removeEventListener("paste", onPaste, true);
     };
   }, []);
 
