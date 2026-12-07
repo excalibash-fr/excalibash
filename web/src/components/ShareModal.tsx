@@ -103,9 +103,9 @@ export function ShareModal({ node, onClose, giving = false }: { node: Node; onCl
     setBusy(m.userId);
     try {
       const r = await revokeAccess(ctx, node.id, m.userId, (msg) => setBusy(`${m.userId}:${msg}`));
-      // Parts of a shared document that could not be read (corrupted, or planted to block this
-      // revocation) were left out of the re-encrypted copy instead of stopping the revocation.
-      if (r?.skippedDocParts) toast.error(`${r.skippedDocParts} partie(s) illisible(s) d'un document partagé ont été écartées pendant le renouvellement des clés.`);
+      // Parts that could not be read (corrupted, or planted to block this revocation) were left
+      // out of the re-encrypted copy instead of stopping the revocation.
+      if (r?.skipped) toast.error(`${r.skipped} élément(s) illisible(s) (abîmé(s) ou piégé(s)) ont été écartés pendant le renouvellement des clés.`);
       toast(`${m.name} n'a plus accès — clés renouvelées`);
       await Promise.all([load(), refresh()]);
     } catch (e) {

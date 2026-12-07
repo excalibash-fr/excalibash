@@ -1,13 +1,16 @@
 /**
  * Shell installer served at /install.sh:
- *   curl -fsSL https://host/install.sh | sh -s -- --token eba_xxx --key <clé machine> [--name NAME] [--service]
+ *   curl -fsSL https://host/install.sh | EXCALIBASH_TOKEN=eba_xxx EXCALIBASH_KEY=<clé machine> sh -s -- [--name NAME] [--service]
+ * The secrets come through the environment: a process's arguments are readable by every user of
+ * the machine (ps, /proc/<pid>/cmdline), its environment only by its own. --token / --key still
+ * work (older commands), with that exposure.
  */
 export function installScript(server: string, pin: string | null): string {
   return `#!/bin/sh
 set -eu
 SERVER='${server.replace(/'/g, "")}'
-${pinPreamble(pin)}TOKEN=""
-KEY=""
+${pinPreamble(pin)}TOKEN="\${EXCALIBASH_TOKEN:-}"
+KEY="\${EXCALIBASH_KEY:-}"
 NAME=""
 SERVICE=0
 while [ $# -gt 0 ]; do
@@ -19,7 +22,7 @@ while [ $# -gt 0 ]; do
     *) echo "option inconnue : $1" >&2; exit 1 ;;
   esac
 done
-[ -n "$TOKEN" ] && [ -n "$KEY" ] || { echo "usage: sh install.sh --token <token> --key <clé> [--name NOM] [--service]" >&2; exit 1; }
+[ -n "$TOKEN" ] && [ -n "$KEY" ] || { echo "usage: EXCALIBASH_TOKEN=<token> EXCALIBASH_KEY=<clé> sh install.sh [--name NOM] [--service]" >&2; exit 1; }
 
 case "$(uname -s)" in
   Linux) OS=linux ;;

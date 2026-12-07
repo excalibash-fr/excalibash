@@ -313,6 +313,8 @@ export const AAD = {
   fileRes: (termId: string, rid: string, n: number) => `eb:file-res:${termId}:${rid}:${n}`,
   machine: (machineId: string) => `eb:machine:${machineId}`,
   machineName: (machineId: string) => `eb:machine:${machineId}:name`,
+  /** The user's folders of their machine list (names, which machine goes where). */
+  machineFolders: (userId: string) => `eb:machine-folders:${userId}`,
   machineAuth: (machineId: string) => `eb:machine-auth:${machineId}`,
   /** A machine shared with one person: sealed to their public key (which the seal already binds). */
   machineShare: (machineId: string) => `eb:machine-share:${machineId}`,

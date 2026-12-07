@@ -635,10 +635,15 @@ export class BoardSession {
     this.emit("terminals");
   }
 
-  /** The tunnel key, for handing to the proxy origin's service worker. */
-  async webKey(id: string): Promise<string | null> {
+  /**
+   * The tunnel key, for handing to the proxy origin's service worker: the non-extractable CryptoKey,
+   * never its bytes. Every tunnel shares that origin in path mode, so a site in another tunnel could
+   * slip into this tunnel's page and catch what is posted to it: it may use this key there, in this
+   * browser (an accepted risk, see SECURITY.md), but not copy it out to use from elsewhere.
+   */
+  async webKey(id: string): Promise<CryptoKey | null> {
     const k = this.webKeys.get(id);
-    return k ? toB64((await k).raw) : null;
+    return k ? (await k).key : null;
   }
 
   /**

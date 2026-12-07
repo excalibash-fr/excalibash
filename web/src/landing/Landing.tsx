@@ -12,7 +12,7 @@ type Status = { needsSetup: boolean; registrationOpen: boolean };
 const STEPS = [
   { title: "Dessine la topologie", text: "Switch, VLAN, serveurs : tu prends tes icônes réseau dans la bibliothèque Excalidraw et tu traces les liens." },
   { title: "Branche tes machines", text: "Une commande sur chaque VM ou serveur et l'agent se connecte, même derrière le NAT de l'école." },
-  { title: "Ouvre les shells sur le schéma", text: "Un clic sur l'icône d'un serveur et son terminal s'ouvre à côté. Plusieurs shells par machine si tu veux." },
+  { title: "Ouvre les shells sur le schéma", text: "Un double-clic sur l'icône d'un serveur et son terminal s'ouvre à côté. Plusieurs shells par machine si tu veux." },
   { title: "Partage avec ton binôme", text: "Il voit le schéma et les terminaux en direct, et tape dans le même shell. Ton prof aussi, en lecture seule." },
 ];
 

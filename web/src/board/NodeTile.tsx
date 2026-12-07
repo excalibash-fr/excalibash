@@ -31,7 +31,8 @@ export function NodeTile(p: {
   const state = statuses.includes("running") ? "on" : statuses.includes("starting") ? "warn" : "";
   const label = p.title || (p.shells.length && p.session.terminals.get(p.shells[0])?.label) || p.machineName || (p.shells.length ? "Machine" : "Nouvelle machine");
 
-  // Clicking the icon activates it: that is the "open its shells" gesture. Fire once per
+  // Excalidraw activates the icon on a click near its center; the board turns that back into a
+  // plain selection (opening is a double-click). Fire once per
   // activation (the callback changes on every render while Excalidraw catches up).
   const wasActive = useRef(false);
   const onActivate = useRef(p.onActivate);
@@ -54,7 +55,7 @@ export function NodeTile(p: {
 
   return (
     <div className="term collapsed">
-      <div className={`term-tile ${iconSrc ? "custom" : ""}`} title={`${label} — ${shellsText}. Clique pour ouvrir.`}>
+      <div className={`term-tile ${iconSrc ? "custom" : ""}`} title={`${label} — ${shellsText}. Double-clic pour ouvrir.`}>
         {iconSrc ? (
           <div className="tile-art">
             <img src={iconSrc} alt="" draggable={false} />

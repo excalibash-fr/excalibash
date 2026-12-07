@@ -53,13 +53,16 @@ function sharedDto(m: MachineRow & { owner_name: string }, key: string) {
 }
 
 /**
- * Access to a machine changed: its shells and sites opened by someone who no longer has access
- * (from that board) are closed. The owner's own sessions always stay.
+ * Access to a machine or a board changed: its shells and sites opened by someone who no longer has
+ * access to the machine (from that board), or who can no longer edit that board, are closed. That
+ * includes the machine owner's own: once he can't edit the board (made a viewer, board moved out of
+ * his reach), its editors must not keep a shell on his machine that he can't close any more.
  */
 export function closeLostSessions(machineId: string) {
   const m = getMachine(machineId);
   if (!m) return;
-  const lost = (t: { boardId: string; createdBy: string | null }) => !!t.createdBy && !machineAccess(t.createdBy, m, t.boardId);
+  const lost = (t: { boardId: string; createdBy: string | null }) =>
+    !!t.createdBy && (!machineAccess(t.createdBy, m, t.boardId) || !atLeast(roleOn(t.createdBy, t.boardId), "editor"));
   dropMachineTerminalsWhere(m.id, lost);
   dropMachineTunnelsWhere(m.id, lost);
 }

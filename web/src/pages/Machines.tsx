@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { formatDistanceToNow } from "date-fns";
 import { fr } from "date-fns/locale";
-import { Copy, Fingerprint, RefreshCw, LogOut, Loader2, Pencil, Plus, Server, Trash2, Users } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Fingerprint, Folder, FolderInput, FolderPlus, RefreshCw, LogOut, Loader2, Pencil, Plus, Search, Server, Trash2, Users } from "lucide-react";
 import { api, serverConfig } from "../api.ts";
 import { useKeys } from "../auth.tsx";
 import {
@@ -16,12 +16,15 @@ import {
   type MachineShare,
 } from "../vault.ts";
 import { confirmValid, fingerprint, fromB64, normalizeConfirm } from "../crypto.ts";
-import { Modal, Switch, confirmDialog, copyText, toast } from "../components/ui.tsx";
+import { Menu, Modal, Switch, confirmDialog, copyText, toast, type MenuAnchor } from "../components/ui.tsx";
 import { ShareMachineModal } from "../components/ShareMachineModal.tsx";
 import { UpdateHowTo, useUpdateCommand } from "../components/AgentOutdated.tsx";
 import { FEATURES, KNOWN_CAPS, missingCaps, needsUpdate } from "../agentCaps.ts";
 import { useUser } from "../auth.tsx";
 import { MachineUpdate, useLatestRelease } from "../components/AgentUpdate.tsx";
+import { groupMachines, moveTo, removeFolder, type MachineFolders } from "../machineFolders.ts";
+import { useMachineFolders } from "../machineFoldersStore.ts";
+import { readJson, writeStorage } from "../storage.ts";
 
 type Enrollment = Awaited<ReturnType<typeof createMachine>> & { name: string };
 
@@ -37,6 +40,8 @@ export function Machines() {
   const [updating, setUpdating] = useState<Machine | null>(null);
   const user = useUser();
   const latest = useLatestRelease();
+  const [folders, setFolders] = useMachineFolders(user, keys);
+  const [query, setQuery] = useState("");
   const mine = machines?.filter((m) => m.access === "owner") ?? null;
   const sharedWithMe = machines?.filter((m) => m.access === "shared") ?? [];
 
@@ -122,10 +127,22 @@ export function Machines() {
         Dans tous les cas, le serveur relaie le trafic des terminaux sans pouvoir le lire.
       </p>
 
+      {(machines?.length ?? 0) >= 6 && (
+        <label className="machine-search">
+          <Search size={16} />
+          <input className="input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Rechercher une machine (nom, hôte, propriétaire)…" />
+        </label>
+      )}
+
       <div className="panel">
         <div className="panel-head">
           <h3>Mes machines</h3>
           <div style={{ display: "flex", gap: 8 }}>
+            {folders && (
+              <button className="btn btn-sm btn-icon" title="Nouveau dossier, pour ranger tes machines" aria-label="Nouveau dossier" onClick={() => void newFolder(folders, setFolders)}>
+                <FolderPlus size={16} />
+              </button>
+            )}
             <button
               className="btn btn-sm"
               title="Une longue commande avec la clé, si tu peux copier-coller"
@@ -155,8 +172,15 @@ export function Machines() {
             Aucune machine pour l'instant. Ajoute-en une pour ouvrir des terminaux.
           </div>
         ) : (
-          mine.map((m) => (
-            <div className="row" key={m.id}>
+          <FolderedList
+            machines={mine}
+            folders={folders}
+            setFolders={setFolders}
+            all={machines ?? []}
+            query={query}
+            keepEmpty
+            row={(m, move) => (
+            <div className="row">
               <span className={`dot ${m.online ? "on" : ""}`} title={m.online ? "En ligne" : "Hors ligne"} />
               <Server size={18} style={{ color: "var(--muted)" }} />
               <div className="grow">
@@ -179,6 +203,7 @@ export function Machines() {
                   <RefreshCw size={16} /> Mettre à jour l'agent
                 </button>
               )}
+              {move}
               <button className="btn btn-sm" title="Partager la machine avec d'autres personnes, ou via les tableaux" onClick={() => setSharing(m)}>
                 <Users size={16} /> Partager
               </button>
@@ -189,7 +214,8 @@ export function Machines() {
                 <Trash2 size={16} />
               </button>
             </div>
-          ))
+            )}
+          />
         )}
       </div>
 
@@ -198,8 +224,15 @@ export function Machines() {
           <div className="panel-head">
             <h3>Partagées avec moi</h3>
           </div>
-          {sharedWithMe.map((m) => (
-            <div className="row" key={m.id}>
+          <FolderedList
+            machines={sharedWithMe}
+            folders={folders}
+            setFolders={setFolders}
+            all={machines ?? []}
+            query={query}
+            keepEmpty={false}
+            row={(m, move) => (
+            <div className="row">
               <span className={`dot ${m.online ? "on" : ""}`} title={m.online ? "En ligne" : "Hors ligne"} />
               <Server size={18} style={{ color: "var(--muted)" }} />
               <div className="grow">
@@ -212,11 +245,13 @@ export function Machines() {
                 </div>
                 {m.lastSeen && <AgentVersion m={m} />}
               </div>
+              {move}
               <button className="btn btn-sm btn-icon" title="Ne plus utiliser cette machine" style={{ color: "var(--danger)" }} onClick={() => leave(m)}>
                 <LogOut size={16} />
               </button>
             </div>
-          ))}
+            )}
+          />
         </div>
       )}
 
@@ -255,6 +290,176 @@ export function Machines() {
         />
       )}
       {sharing && <ShareMachineModal machine={sharing} onClose={() => setSharing(null)} onChanged={load} />}
+    </>
+  );
+}
+
+// ---- Folders ---------------------------------------------------------------------
+
+const COLLAPSED = "eb:machine-folders:collapsed";
+
+async function newFolder(data: MachineFolders, save: (d: MachineFolders) => Promise<void>, machineId?: string) {
+  const name = prompt("Nom du dossier", "")?.trim();
+  if (!name) return;
+  const id = crypto.randomUUID();
+  const next = { ...data, folders: [...data.folders, { id, name: name.slice(0, 200) }] };
+  await save(machineId ? moveTo(next, machineId, id) : next).catch(toast.error);
+}
+
+/** A list of machines in the user's folders: collapsible, with drag and drop and a "move to" menu. */
+function FolderedList(p: {
+  machines: Machine[];
+  folders: MachineFolders | null;
+  setFolders: (d: MachineFolders) => Promise<void>;
+  /** Every machine of the page (both lists): a folder's count leaves out machines that are gone. */
+  all: Machine[];
+  query: string;
+  /** Show folders with none of these machines (the user's own list, to drop machines into). */
+  keepEmpty: boolean;
+  row: (m: Machine, move: ReactNode) => ReactNode;
+}) {
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(readJson<string[]>(COLLAPSED) ?? []));
+  const [moving, setMoving] = useState<{ anchor: MenuAnchor; machine: Machine } | null>(null);
+  const [dragOver, setDragOver] = useState<string | null>(null);
+  // A drag ending anywhere (dropped elsewhere, cancelled, a missed dragleave): no highlight left.
+  useEffect(() => {
+    const clear = () => setDragOver(null);
+    window.addEventListener("dragend", clear);
+    window.addEventListener("drop", clear);
+    return () => {
+      window.removeEventListener("dragend", clear);
+      window.removeEventListener("drop", clear);
+    };
+  }, []);
+  const data = p.folders;
+  const save = (d: MachineFolders) => void p.setFolders(d).catch(toast.error);
+  const toggle = (id: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      writeStorage(COLLAPSED, JSON.stringify([...next]));
+      return next;
+    });
+
+  if (!data) return <>{[...p.machines].sort((a, b) => a.name.localeCompare(b.name)).map((m) => <div key={m.id}>{p.row(m, null)}</div>)}</>;
+  const groups = groupMachines(p.machines, data, p.query, p.keepEmpty);
+  const searching = !!p.query.trim();
+  if (searching && !groups.length) return <div className="row" style={{ color: "var(--text-2)" }}>Aucune machine ne correspond à « {p.query.trim()} ».</div>;
+  // No folder yet: the plain list, as before.
+  const flat = !data.folders.length;
+
+  const dropProps = (folderId: string | null) => ({
+    onDragOver: (e: React.DragEvent) => {
+      if (!e.dataTransfer.types.includes("application/x-eb-machine")) return;
+      e.preventDefault();
+      setDragOver(folderId ?? "");
+    },
+    onDragLeave: () => setDragOver((d) => (d === (folderId ?? "") ? null : d)),
+    onDrop: (e: React.DragEvent) => {
+      const id = e.dataTransfer.getData("application/x-eb-machine");
+      setDragOver(null);
+      if (id && (data.of[id] ?? null) !== folderId) save(moveTo(data, id, folderId));
+    },
+  });
+
+  const item = (m: Machine) => (
+    <div
+      key={m.id}
+      className="mf-item"
+      draggable={!flat}
+      onDragStart={(e) => {
+        e.dataTransfer.setData("application/x-eb-machine", m.id);
+        e.dataTransfer.effectAllowed = "move";
+      }}
+    >
+      {p.row(
+        m,
+        <button className="btn btn-sm btn-icon" title="Ranger dans un dossier" aria-label="Ranger dans un dossier" onClick={(e) => setMoving({ anchor: e.currentTarget, machine: m })}>
+          <FolderInput size={16} />
+        </button>,
+      )}
+    </div>
+  );
+
+  return (
+    <>
+      {flat
+        ? groups.flatMap((g) => g.machines.map(item))
+        : groups.map((g) => {
+            const key = g.folder?.id ?? "";
+            const open = searching || !collapsed.has(key || "none");
+            const online = g.machines.filter((m) => m.online).length;
+            return (
+              <div key={key || "none"} className={`mf-group ${dragOver === key ? "drop" : ""}`} {...dropProps(g.folder?.id ?? null)}>
+                <div className="mf-head">
+                  <button className="mf-toggle" aria-expanded={open} onClick={() => toggle(key || "none")} disabled={searching}>
+                    {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    <Folder size={16} />
+                    <span className="mf-name">{g.folder?.name ?? "Sans dossier"}</span>
+                    <span className="mf-count">
+                      {g.machines.length} machine{g.machines.length > 1 ? "s" : ""}
+                      {online ? ` · ${online} en ligne` : ""}
+                    </span>
+                  </button>
+                  {g.folder && (
+                    <>
+                      <button
+                        className="btn btn-sm btn-icon"
+                        title="Renommer le dossier"
+                        onClick={() => {
+                          const name = prompt("Nom du dossier", g.folder!.name)?.trim();
+                          if (name) save({ ...data, folders: data.folders.map((f) => (f.id === g.folder!.id ? { ...f, name: name.slice(0, 200) } : f)) });
+                        }}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        className="btn btn-sm btn-icon"
+                        title="Supprimer le dossier (ses machines ne sont pas supprimées)"
+                        onClick={async () => {
+                          const n = p.all.filter((m) => data.of[m.id] === g.folder!.id).length;
+                          const ok =
+                            !n ||
+                            (await confirmDialog({
+                              title: `Supprimer le dossier « ${g.folder!.name} » ?`,
+                              text: `Ses ${n > 1 ? `${n} machines restent` : "machine reste"} dans tes machines, sans dossier.`,
+                              confirm: "Supprimer le dossier",
+                            }));
+                          if (ok) save(removeFolder(data, g.folder!.id));
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </>
+                  )}
+                </div>
+                {open && (g.machines.length ? g.machines.map(item) : <div className="mf-empty">Glisse une machine ici, ou utilise le bouton <FolderInput size={13} /> d'une machine.</div>)}
+              </div>
+            );
+          })}
+      {moving && (
+        <Menu anchor={moving.anchor} onClose={() => setMoving(null)} align="right">
+          <div className="menu-label">Ranger « {moving.machine.name} » dans…</div>
+          {[...data.folders]
+            .sort((a, b) => a.name.localeCompare(b.name, "fr", { numeric: true }))
+            .map((f) => (
+              <button key={f.id} className="menu-item" onClick={() => (setMoving(null), save(moveTo(data, moving.machine.id, f.id)))}>
+                <Folder size={16} /> <span style={{ flex: 1 }}>{f.name}</span>
+                {data.of[moving.machine.id] === f.id && <Check size={14} />}
+              </button>
+            ))}
+          {data.folders.length > 0 && (
+            <button className="menu-item" onClick={() => (setMoving(null), save(moveTo(data, moving.machine.id, null)))}>
+              <Server size={16} /> <span style={{ flex: 1 }}>Sans dossier</span>
+              {!data.folders.some((f) => f.id === data.of[moving.machine.id]) && <Check size={14} />}
+            </button>
+          )}
+          <div className="menu-sep" />
+          <button className="menu-item" onClick={() => (setMoving(null), void newFolder(data, p.setFolders, moving.machine.id))}>
+            <FolderPlus size={16} /> Nouveau dossier…
+          </button>
+        </Menu>
+      )}
     </>
   );
 }
@@ -456,7 +661,8 @@ function EnrollmentModal({ enrollment, onClose, onShare }: { enrollment: Enrollm
   // Self-signed instance: curl checks the pinned key instead of a CA (-k skips only the CA check).
   const curl = pin ? `curl -k --pinnedpubkey '${pin}' -fsSL` : "curl -fsSL";
   // Leading space: shells with ignorespace (bash default on most distros, zsh HIST_IGNORE_SPACE) keep it out of history.
-  const base = ` ${curl} ${enrollment.server}/install.sh | sh -s -- --token ${enrollment.token} --key ${enrollment.privateKey}`;
+  // The secrets go in the environment, not in the arguments: those are readable by every user of the machine (ps).
+  const base = ` ${curl} ${enrollment.server}/install.sh | EXCALIBASH_TOKEN=${enrollment.token} EXCALIBASH_KEY=${enrollment.privateKey} sh -s --`;
   const manual = ` EXCALIBASH_TOKEN=${enrollment.token} EXCALIBASH_KEY=${enrollment.privateKey} ./excalibash-agent --server ${enrollment.server}${pin ? ` --pin '${pin}'` : ""}`;
   return (
     <Modal onClose={onClose} width={680}>

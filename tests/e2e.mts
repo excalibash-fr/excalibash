@@ -843,8 +843,13 @@ rw.prepare("UPDATE users SET public_key = ? WHERE id = ?").run(realBobKey.k, bob
 
 const sb2 = boardSocket(bob, B);
 await sb2.open;
-await sb2.next((m) => m.t === "init");
-await as(alice, () => lib.revokeAccess(ctxOf(alice, nA), F, bob.user.id, (m) => console.log("   ↳", m)));
+const initPoison = await sb2.next((m) => m.t === "init");
+// Bob (editor) plants an element nobody can decrypt, at the highest version, hoping to make his own
+// removal fail forever: the rotation must leave it out, not give up.
+sb2.send({ t: "scene", epoch: initPoison.epoch, elements: [{ id: "piege-illisible", v: 2147483647, n: 1, c: c.toB64(new Uint8Array(64)) }] });
+await new Promise((r) => setTimeout(r, 300));
+const revoked = await as(alice, () => lib.revokeAccess(ctxOf(alice, nA), F, bob.user.id, (m) => console.log("   ↳", m)));
+ok(revoked.skipped >= 1, `un élément illisible déposé par un éditeur n'empêche pas son retrait (${revoked.skipped} écarté)`);
 const codeB = await sb2.closed;
 ok(codeB === 4409, "les sessions ouvertes sont coupées après rotation (4409)");
 nB = await tree(bob);
@@ -945,6 +950,8 @@ site.close();
   ok(del.status === 200 && /^curl .*\/uninstall\.sh \| sh$/.test(del.body.uninstall ?? ""), "suppression d'une machine : commande de désinstallation de l'agent fournie");
   const script = await (await realFetch(`${BASE}/uninstall.sh`)).text();
   ok(script.startsWith("#!/bin/sh") && script.includes(".config/excalibash") && script.includes("systemctl --user disable"), "/uninstall.sh retire le service, le programme et la configuration");
+  const install = await (await realFetch(`${BASE}/install.sh`)).text();
+  ok(install.includes('TOKEN="${EXCALIBASH_TOKEN:-}"') && install.includes('KEY="${EXCALIBASH_KEY:-}"'), "/install.sh prend le jeton et la clé dans l'environnement (pas dans les arguments, visibles par ps)");
   const upd = await (await realFetch(`${BASE}/update.sh`)).text();
   ok(upd.startsWith("#!/bin/sh") && upd.includes("excalibash-agent-$OS-$ARCH") && upd.includes("systemctl --user restart") && !/rm -rf|--token|EXCALIBASH_KEY|agent\.env/.test(upd), "/update.sh remplace le programme et relance le service, sans toucher à l'identité ni contenir de secret");
 }

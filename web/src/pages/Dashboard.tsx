@@ -333,7 +333,7 @@ export function Dashboard({ view }: { view: View }) {
                       </button>
                     );
                   })()}
-                  <button className="btn btn-icon" title="Importer des .excalidraw" onClick={() => fileRef.current?.click()}>
+                  <button className="btn btn-icon" title="Importer des .excalidraw ou des schémas draw.io (.drawio)" onClick={() => fileRef.current?.click()}>
                     <Upload size={18} />
                   </button>
                   <button className="btn" onClick={() => create("folder")} disabled={!!creating}>
@@ -349,7 +349,7 @@ export function Dashboard({ view }: { view: View }) {
             type="file"
             hidden
             multiple
-            accept=".excalidraw,.json,application/json"
+            accept=".excalidraw,.json,application/json,.drawio,.dio,.xml"
             onChange={(e) => {
               if (e.target.files?.length) doImport(e.target.files);
               e.target.value = "";
@@ -393,7 +393,7 @@ export function Dashboard({ view }: { view: View }) {
         <Lock size={13} /> Noms, dessins, aperçus et terminaux sont chiffrés dans ton navigateur. Le serveur ne voit que des données illisibles.
       </p>
 
-      {dragging && <div className="drop-overlay display">Dépose tes fichiers .excalidraw</div>}
+      {dragging && <div className="drop-overlay display">Dépose tes fichiers .excalidraw ou .drawio</div>}
 
       {menu?.kind === "move" && (
         <Menu anchor={menu.anchor} onClose={() => setMenu(null)} align="right">
@@ -592,7 +592,7 @@ function EmptyState({ view, searching, canCreate, creating, onCreate }: { view: 
       : view === "shared"
         ? ["Rien de partagé pour l'instant", "Les dossiers et tableaux que d'autres partagent avec toi apparaissent ici."]
         : view === "folder"
-          ? ["Dossier vide", canCreate ? "Crée un tableau ou un sous-dossier, ou glisse des fichiers .excalidraw ici." : "Rien ici pour l'instant."]
+          ? ["Dossier vide", canCreate ? "Crée un tableau ou un sous-dossier, ou glisse des fichiers .excalidraw ou .drawio ici." : "Rien ici pour l'instant."]
           : ["Une page blanche…", "Crée un dossier ou un tableau, dessine ton archi et pose des terminaux directement dessus."];
   return (
     <div className="empty-state">

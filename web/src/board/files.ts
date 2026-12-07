@@ -60,22 +60,53 @@ export async function exportBoard(name: string, key: SymKey, id: string) {
   saveBlob(blob, `${name.replace(/[\\/:*?"<>|]+/g, "_") || "tableau"}.excalidraw`);
 }
 
-/** Imports .excalidraw / .json files as new encrypted boards. Returns how many were created. */
+/** Excalidraw elements of a draw.io file, one list per page (draw.io ids are kept: the board is new). */
+export async function drawioElements(text: string, regenerateIds: boolean): Promise<{ name: string; elements: any[] }[]> {
+  const [{ parseDrawio }, { convertToExcalidrawElements }] = await Promise.all([import("./drawio.ts"), import("@excalidraw/excalidraw")]);
+  const pages = await parseDrawio(text);
+  return pages.map((p) => {
+    const elements = convertToExcalidrawElements(p.skeletons, { regenerateIds }) as any[];
+    // draw.io coordinates start anywhere (often at 0, under the toolbar): the diagram's top left
+    // goes where a new board opens, clear of the toolbars.
+    if (!elements.length) return { name: p.name, elements };
+    const dx = 120 - Math.min(...elements.map((e) => e.x));
+    const dy = 160 - Math.min(...elements.map((e) => e.y));
+    return { name: p.name, elements: elements.map((e) => ({ ...e, x: e.x + dx, y: e.y + dy })) };
+  });
+}
+
+/** Imports .excalidraw / .json and draw.io (.drawio, .xml) files as new encrypted boards. Returns how many were created. */
 export async function importFiles(ctx: Parameters<typeof createItem>[0], files: FileList | File[], parentId: string | null): Promise<number> {
   let created = 0;
   for (const file of Array.from(files)) {
+    const text = await file.text();
+    const base = file.name.replace(/\.(excalidraw|json|drawio|dio|xml)$/i, "") || "Importé";
+    // draw.io: XML. One board per page; several pages are named after them.
+    if (text.trimStart().startsWith("<")) {
+      let pages: { name: string; elements: any[] }[];
+      try {
+        pages = await drawioElements(text, false);
+      } catch {
+        throw new Error(`${file.name} : ce n'est pas un fichier draw.io lisible`);
+      }
+      for (const p of pages) {
+        const preview = await renderPreview(p.elements, {}).catch(() => null);
+        await createItem(ctx, "board", parentId, pages.length > 1 ? `${base} — ${p.name}` : base, { elements: p.elements, files: {}, preview });
+        created++;
+      }
+      continue;
+    }
     let data: any;
     try {
-      data = JSON.parse(await file.text());
+      data = JSON.parse(text);
     } catch {
       throw new Error(`${file.name} : fichier illisible`);
     }
     if (!Array.isArray(data?.elements)) throw new Error(`${file.name} : ce n'est pas un fichier Excalidraw`);
-    const name = file.name.replace(/\.(excalidraw|json)$/i, "") || "Importé";
     const { restoreElements } = await import("@excalidraw/excalidraw");
     const elements = restoreElements(data.elements, null);
     const preview = await renderPreview(elements, data.files ?? {}).catch(() => null);
-    await createItem(ctx, "board", parentId, name, { elements: [...elements], files: data.files ?? {}, preview });
+    await createItem(ctx, "board", parentId, base, { elements: [...elements], files: data.files ?? {}, preview });
     created++;
   }
   return created;

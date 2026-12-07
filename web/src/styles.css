@@ -242,6 +242,8 @@ code,
   position: fixed;
   z-index: 1000;
   min-width: 200px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 4px;
   border: 2px solid var(--ink);
   border-radius: var(--radius);
@@ -1500,6 +1502,15 @@ html.dark .term-tile.custom {
 .term-float button:hover {
   background: var(--brand-soft);
   color: var(--brand);
+}
+.term-float button.primary {
+  background: var(--brand);
+  color: #fff;
+}
+.term-float button.primary:hover {
+  filter: brightness(1.1);
+  background: var(--brand);
+  color: #fff;
 }
 
 .tile-count {
@@ -3090,4 +3101,133 @@ html.dark .nb-banner {
   gap: 6px;
   padding: 6px 8px;
   border-top: 1px solid var(--line, rgba(128, 128, 128, 0.35));
+}
+
+/* ---- Board help ---------------------------------------------------------------- */
+.help-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: min(80vh, 760px);
+}
+.help-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+.help-dialog section + section {
+  margin-top: 16px;
+}
+.help-dialog h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+.help-dialog ul {
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.55;
+}
+.help-dialog li + li {
+  margin-top: 4px;
+}
+.help-keys {
+  white-space: nowrap;
+}
+.help-dialog .dot {
+  display: inline-block;
+  vertical-align: middle;
+}
+.help-shortcuts {
+  width: 100%;
+  border-collapse: collapse;
+}
+.help-shortcuts td {
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+.help-shortcuts td:last-child {
+  text-align: right;
+}
+/* Excalidraw's help, kept for the drawing shortcuts: without its links to Excalidraw. */
+.excalidraw-modal-container .HelpDialog .HelpDialog__header {
+  display: none;
+}
+
+/* ---- Machine folders ----------------------------------------------------------- */
+.machine-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  color: var(--muted);
+}
+.machine-search .input {
+  flex: 1;
+}
+.mf-item + .mf-item > .row {
+  border-top: 2px solid var(--line);
+}
+.mf-group + .mf-group {
+  border-top: 2px solid var(--line);
+}
+.mf-group.drop {
+  background: var(--brand-softer);
+  outline: 2px dashed var(--brand);
+  outline-offset: -4px;
+}
+.mf-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px 6px 8px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.06));
+}
+.mf-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mf-toggle:hover:not(:disabled) {
+  background: var(--brand-soft);
+}
+.mf-toggle:disabled {
+  cursor: default;
+}
+.mf-name {
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mf-count {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mf-group .row {
+  padding-left: 40px;
+}
+.mf-group .mf-item:first-of-type > .row {
+  border-top: 2px solid var(--line);
+}
+.mf-empty {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 20px 14px 40px;
+  border-top: 2px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+.mf-item[draggable="true"] {
+  cursor: grab;
 }
