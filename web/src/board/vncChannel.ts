@@ -88,7 +88,9 @@ export class TermChannel {
     this.off?.();
     this.off = null;
     this.queue = [];
-    this.onclose?.({ code, reason, wasClean: code === 1000 });
+    // Asynchronous, like a real WebSocket: noVNC's disconnect() closes the socket and only then arms
+    // its 3 s "Disconnection timed out" timer, which the close event must find armed to clear it.
+    setTimeout(() => this.onclose?.({ code, reason, wasClean: code === 1000 }), 0);
   }
 
   private deliver(data: Uint8Array) {
