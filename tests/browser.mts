@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { base32Decode, totp as totpAt } from "../server/src/totp.ts";
+import { FB_RGB, startFakeVnc } from "./fakeVnc.mts";
 import { chromium, type Browser, type BrowserContext, type Page } from "../web/node_modules/playwright-core/index.mjs";
 
 const BASE = process.env.BASE ?? "http://127.0.0.1:6797";
@@ -328,6 +329,42 @@ try {
   ok(true, "la saisie atteint le shell réel et la sortie « bonjour-42 » apparaît dans le DOM xterm");
   ok((await activeTool(A.page)) === toolBefore, `les touches tapées dans le terminal ne changent pas l'outil Excalidraw (${toolBefore})`);
   await noConsoleErrors("terminal : aucune erreur console");
+
+  // ---- 4b. Remote desktop (VNC) ----
+  block("4b. Bureau à distance (VNC)");
+  const vncServer = await startFakeVnc();
+  try {
+    await A.page.locator(".term-head").first().click();
+    await A.page.getByTitle(/^Ajouter : Telnet \/ SSH/).first().click();
+    await A.page.getByRole("tab", { name: /Bureau à distance/ }).click();
+    const vncPanel = A.page.locator(".access-panel").nth(2);
+    await vncPanel.getByLabel("Hôte (vu depuis la machine)").fill("127.0.0.1");
+    await vncPanel.getByLabel("Port").fill(String(vncServer.port));
+    await vncPanel.getByRole("button", { name: "Se connecter" }).click();
+    const vncWin = A.page.locator(".vnc-win");
+    await vncWin.waitFor({ timeout: 15000 });
+    await until("bureau à distance connecté", async () => (await vncWin.locator(".term-head .status").innerText()) === "VNC", 30000);
+    ok((await vncWin.locator(".term-head .name").innerText()).includes("Excalibash test"), "noVNC se connecte au serveur VNC par l'agent et affiche le nom du bureau");
+    const center = await until(
+      "image du bureau",
+      () =>
+        vncWin.locator(".vnc-screen canvas").evaluate((c: HTMLCanvasElement) => {
+          const d = c.getContext("2d")!.getImageData(c.width >> 1, c.height >> 1, 1, 1).data;
+          return d[0] > 0 ? [d[0], d[1], d[2]] : null;
+        }),
+      15000,
+    );
+    ok(center.join() === FB_RGB.join(), `l'image du serveur VNC arrive intacte dans le canvas (${center.join()})`);
+    await vncWin.locator(".vnc-screen canvas").click();
+    await A.page.keyboard.type("ok");
+    await until("touches reçues par le serveur VNC", () => String.fromCharCode(...vncServer.keys).includes("ok"), 10000);
+    ok(true, "le clavier atteint le serveur VNC (chiffré jusqu'à l'agent)");
+    await vncWin.getByTitle(/^Fermer/).click();
+    ok(!(await vncWin.count()), "la fenêtre se ferme");
+    await noConsoleErrors("bureau à distance : aucune erreur console");
+  } finally {
+    vncServer.close();
+  }
 
   // ---- 5. Shared code window ----
   block("5. Fenêtre de code partagée (Alice + Bob)");

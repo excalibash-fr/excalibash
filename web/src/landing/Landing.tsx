@@ -45,7 +45,7 @@ const FEATURES: { icon: ReactNode; title: string; text: string }[] = [
   {
     icon: <Server size={22} strokeWidth={1.8} />,
     title: "Sur ton serveur, pas chez un autre",
-    text: "Un docker compose up suffit. L'agent tient en un binaire pour Linux et macOS, installé en une commande.",
+    text: "Un docker compose up suffit. L'agent tient en un binaire pour Linux, macOS et Windows, installé en une commande.",
   },
 ];
 

@@ -72,6 +72,7 @@ fi
 node --disable-warning=ExperimentalWarning --experimental-strip-types server/src/lockout.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types server/src/totp.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/agentCaps.test.ts
+node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/vncChannel.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/agentUpdate.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/machineFolders.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/topology.test.ts

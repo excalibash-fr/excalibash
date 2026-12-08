@@ -34,6 +34,7 @@ Polices d'Excalidraw servies par l'application (copiées depuis `@excalidraw/exc
 | Yjs, y-protocols, lib0 | MIT | <https://github.com/yjs/yjs>, <https://github.com/yjs/y-protocols>, <https://github.com/dmonad/lib0> |
 | qrcode-generator (QR code de la double authentification, dessiné dans le navigateur) | MIT | <https://github.com/kazuhikoarase/qrcode-generator> |
 | marked (Markdown des notebooks, rendu dans un cadre isolé) | MIT | <https://github.com/markedjs/marked> |
+| noVNC (`@novnc/novnc`, bureau à distance, non modifié ; chargé seulement à l'ouverture d'un bureau) | MPL-2.0 (pako inclus : MIT et Zlib) | <https://github.com/novnc/noVNC> |
 
 ## Serveur
 

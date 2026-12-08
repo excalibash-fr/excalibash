@@ -9,7 +9,8 @@ import { notify } from "../notify.ts";
 import { probeRefusal, relayProbe } from "../probes.ts";
 import { relayUpdate, updateRefusal } from "../agentUpdate.ts";
 import { HttpError, blob, mailLink, pid, publicUrl } from "../http.ts";
-import { pinFor } from "../tls.ts";
+import { certHashFor, pinFor } from "../tls.ts";
+import { windowsCommand } from "../installWindows.ts";
 
 export const machinesApi = Router();
 machinesApi.use(requireUser);
@@ -269,5 +270,9 @@ machinesApi.delete("/:id", (req, res) => {
   // The command that removes the agent from the machine itself (pinned like the install ones).
   const pin = pinFor(req);
   const curl = pin ? `curl -k --pinnedpubkey '${pin}' -fsSL` : "curl -fsSL";
-  res.json({ ok: true, uninstall: `${curl} ${publicUrl(req)}/uninstall.sh | sh` });
+  res.json({
+    ok: true,
+    uninstall: `${curl} ${publicUrl(req)}/uninstall.sh | sh`,
+    uninstallWindows: windowsCommand(`${publicUrl(req)}/uninstall.ps1`, certHashFor(req)),
+  });
 });

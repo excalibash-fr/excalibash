@@ -3231,3 +3231,49 @@ html.dark .nb-banner {
 .mf-item[draggable="true"] {
   cursor: grab;
 }
+
+/* Remote desktop (VNC): a floating window of this tab, above the board. */
+.vnc-win {
+  position: fixed;
+  z-index: 40;
+  right: 24px;
+  bottom: 24px;
+  width: min(960px, calc(100vw - 32px));
+  height: min(640px, calc(100vh - 120px));
+  min-width: 320px;
+  min-height: 240px;
+  resize: both;
+}
+.vnc-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.vnc-screen {
+  position: absolute;
+  inset: 0;
+}
+.vnc-veil {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 16px;
+  text-align: center;
+  color: #e2e8f0;
+  background: rgba(11, 16, 32, 0.85);
+}
+.vnc-auth {
+  display: grid;
+  gap: 8px;
+  width: min(320px, 100%);
+}
+@media (max-width: 600px) {
+  .vnc-win {
+    right: 8px;
+    bottom: 8px;
+    width: calc(100vw - 16px);
+  }
+}

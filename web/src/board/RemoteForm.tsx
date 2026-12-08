@@ -11,7 +11,7 @@ export function FormFrame({ bare, onClose, children }: { bare?: boolean; onClose
   return bare ? <>{children}</> : <Modal onClose={onClose} width={560}>{children}</Modal>;
 }
 
-const DEFAULT_PORT: Record<RemoteTarget["kind"], string> = { telnet: "23", ssh: "22", raw: "", jupyter: "" };
+const DEFAULT_PORT: Record<RemoteTarget["kind"], string> = { telnet: "23", ssh: "22", raw: "", jupyter: "", vnc: "5900" };
 
 /** The machines of the user, with one picked (the given default, else the first one). */
 export function useMachineChoice(defaultId: string | null) {

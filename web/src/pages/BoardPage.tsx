@@ -4,7 +4,7 @@ import { CaptureUpdateAction, Excalidraw, MainMenu, newElementWith, sceneCoordsT
 import "@excalidraw/excalidraw/index.css";
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { ExcalidrawElement, NonDeleted, ExcalidrawEmbeddableElement, OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import { ArrowLeft, Cable, Check, Cloud, CloudOff, Download, Eye, FileCode, FileCode2, FileInput, FilePlus2, FolderOpen, Globe, NotebookPen, NotebookText, History, ListChecks, Loader2, Lock, Maximize2, Minimize2, Moon, Palette, Plus, RefreshCw, Server, Share2, Spline, Sun, TerminalSquare } from "lucide-react";
+import { ArrowLeft, Cable, Check, Cloud, CloudOff, Download, Eye, FileCode, FileCode2, FileInput, FilePlus2, FolderOpen, Globe, NotebookPen, NotebookText, History, ListChecks, Loader2, Lock, Maximize2, Minimize2, MonitorUp, Moon, Palette, Plus, RefreshCw, Server, Share2, Spline, Sun, TerminalSquare } from "lucide-react";
 import { useKeys, useUser } from "../auth.tsx";
 import { BoardSession, isRemoteLabel, terminalIdOf, type ConnState, type Peer } from "../board/collab.ts";
 import { TerminalEmbed } from "../board/TerminalEmbed.tsx";
@@ -55,6 +55,7 @@ import { OutdatedError, supports } from "../agentCaps.ts";
 import { reportOutdated } from "../outdatedBus.ts";
 import { exportDiagram, exportTopology, type TopologyFormat } from "../board/exportDiagram.ts";
 import { FormFrame, MachineField, RemoteForm, useMachineChoice } from "../board/RemoteForm.tsx";
+import { VncForm, VncWindow, type VncTarget } from "../board/VncWindow.tsx";
 import { HOST_HEADER_RE, HOST_RE, stripBrackets } from "../validators.ts";
 import type { RemoteHop, RemoteTarget } from "../api.ts";
 
@@ -365,6 +366,17 @@ function Editor({ node }: { node: Node }) {
 
   /** Machine picker: for a brand-new node (header button, Alt+T) or a new shell on a node. */
   const [picker, setPicker] = useState<{ anchor: MenuAnchor; nodeId?: string } | null>(null);
+  /** The remote desktop open in this tab (one at a time: its session is ours alone). */
+  const [vnc, setVnc] = useState<{ key: string; machine: Machine; target: VncTarget } | null>(null);
+  const openVnc = (machine: Machine, target: VncTarget) => {
+    if (!supports(machine.agentCaps, "vnc")) {
+      const e = new OutdatedError(machine.name, "vnc");
+      reportOutdated(e);
+      return toast(e.message);
+    }
+    writeStorage(LAST_MACHINE, machine.id);
+    setVnc({ key: crypto.randomUUID(), machine, target });
+  };
   /** Shell list of a node with several shells, opened by clicking its icon. */
   const [nodeMenu, setNodeMenu] = useState<{ anchor: MenuAnchor; nodeId: string } | null>(null);
   /** Excalibash's help, shown instead of Excalidraw's (whose dialog stays for drawing shortcuts). */
@@ -372,12 +384,12 @@ function Editor({ node }: { node: Node }) {
   const drawioInput = useRef<HTMLInputElement>(null);
   const drawingHelp = useRef(false);
   /**
-   * "Add" dialog: a Telnet / SSH session or a web view. On a node both are offered as tabs; from
+   * "Add" dialog: a Telnet / SSH session, a web view or a remote desktop. On a node all three are tabs; from
    * the machine picker (no node yet) only the Telnet / SSH form, since it creates its node.
    */
   const [access, setAccess] = useState<{
     nodeId?: string;
-    kind: "remote" | "web";
+    kind: AccessKind;
     /** A new session to a device icon's own device: the Telnet / SSH form alone, prefilled. */
     device?: RemoteRef;
     /** A session bouncing through an SSH device icon: the form with its hops prefilled. */
@@ -1628,7 +1640,7 @@ function Editor({ node }: { node: Node }) {
                 {/* A device has no agent: only an SSH one can be bounced through, and no site. */}
                 {(!selTerm.remote || selTerm.bounce) && (
                   <button
-                    title={selTerm.remote ? "Rebondir depuis cet équipement (SSH) vers un autre" : "Ajouter : Telnet / SSH vers un équipement, ou site web de la machine"}
+                    title={selTerm.remote ? "Rebondir depuis cet équipement (SSH) vers un autre" : "Ajouter : Telnet / SSH vers un équipement, site web ou bureau à distance de la machine"}
                     onClick={() => addOnNode(selTerm.id)}
                   >
                     <Plus size={14} />
@@ -1829,9 +1841,18 @@ function Editor({ node }: { node: Node }) {
                   }
                 }}
               />
+              <VncForm
+                defaultHost={device?.target.host}
+                defaultMachineId={nodeMachineId(nodeId) ?? readStorage(LAST_MACHINE)}
+                onCreate={(machine, target) => {
+                  setAccess(null);
+                  openVnc(machine, target);
+                }}
+              />
             </AccessDialog>
           );
         })()}
+      {vnc && <VncWindow key={vnc.key} session={session} machine={vnc.machine} target={vnc.target} onClose={() => setVnc(null)} />}
       {cableEdit &&
         (() => {
           const x = excalidrawRef.current;
@@ -2177,7 +2198,7 @@ function NodeMenu(p: {
       )}
       {!data.remote ? (
         <button className="menu-item" onClick={p.onNewAccess}>
-          <Cable size={16} /> Telnet / SSH ou site web…
+          <Cable size={16} /> Telnet / SSH, site web ou bureau à distance…
         </button>
       ) : (
         data.remote.target.kind === "ssh" && (
@@ -2197,26 +2218,30 @@ function NodeMenu(p: {
  * "Add" dialog of a node: Telnet / SSH or web view. Both forms stay mounted side by side and the
  * tabs slide between them (what was typed is kept), the height following the visible one.
  */
+type AccessKind = "remote" | "web" | "vnc";
+const ACCESS_KINDS: AccessKind[] = ["remote", "web", "vnc"];
+
 function AccessDialog({
   kind,
   onKind,
   onClose,
   children,
 }: {
-  kind: "remote" | "web";
-  onKind: (k: "remote" | "web") => void;
+  kind: AccessKind;
+  onKind: (k: AccessKind) => void;
   onClose: () => void;
-  children: [React.ReactNode, React.ReactNode];
+  children: [React.ReactNode, React.ReactNode, React.ReactNode];
 }) {
-  const panels = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
-  const active = kind === "remote" ? 0 : 1;
+  const panels = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
+  const active = ACCESS_KINDS.indexOf(kind);
+  const n = ACCESS_KINDS.length;
   const [height, setHeight] = useState<number | undefined>(undefined);
   useEffect(() => {
     const el = panels[active].current;
     if (!el) return;
     const ro = new ResizeObserver(() => setHeight(el.offsetHeight));
     ro.observe(el);
-    // The hidden panel must not be reachable with Tab.
+    // The hidden panels must not be reachable with Tab.
     panels.forEach((p, i) => p.current?.toggleAttribute("inert", i !== active));
     return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2230,11 +2255,14 @@ function AccessDialog({
         <button type="button" role="tab" aria-selected={kind === "web"} onClick={() => onKind("web")}>
           <Globe size={15} /> Site web
         </button>
+        <button type="button" role="tab" aria-selected={kind === "vnc"} onClick={() => onKind("vnc")}>
+          <MonitorUp size={15} /> Bureau à distance
+        </button>
       </div>
       <div className="access-slider" style={{ height }}>
-        <div className="access-track" style={{ transform: `translateX(${active * -50}%)` }}>
+        <div className="access-track" style={{ width: `${n * 100}%`, transform: `translateX(${(active * -100) / n}%)` }}>
           {children.map((c, i) => (
-            <div key={i} ref={panels[i]} className="access-panel" role="tabpanel" aria-hidden={i !== active}>
+            <div key={i} ref={panels[i]} className="access-panel" style={{ flexBasis: `${100 / n}%` }} role="tabpanel" aria-hidden={i !== active}>
               {c}
             </div>
           ))}
@@ -2244,7 +2272,6 @@ function AccessDialog({
   );
 }
 
-/** Target of a new web view: a service reachable from the chosen machine (itself or its LAN). */
 function WebForm({
   defaultMachineId,
   onClose,

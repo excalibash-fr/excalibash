@@ -160,7 +160,7 @@ export function WindowDock(p: {
                   </button>
                 )}
                 {(!g.remote || g.bounce) && (
-                  <button title={g.remote ? "Rebondir depuis cet équipement vers un autre" : "Ajouter : Telnet / SSH ou site web"} onClick={() => p.onAdd(g.nodeId)}>
+                  <button title={g.remote ? "Rebondir depuis cet équipement vers un autre" : "Ajouter : Telnet / SSH, site web ou bureau à distance"} onClick={() => p.onAdd(g.nodeId)}>
                     <Plus size={14} />
                   </button>
                 )}

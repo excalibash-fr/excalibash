@@ -35,7 +35,7 @@ export function Machines() {
   const [method, setMethod] = useState<"code" | "command">("code");
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
   /** A machine just removed: the command that removes its agent from the machine itself. */
-  const [removed, setRemoved] = useState<{ name: string; command: string } | null>(null);
+  const [removed, setRemoved] = useState<{ name: string; command: string; windows?: string } | null>(null);
   const [sharing, setSharing] = useState<Machine | null>(null);
   const [updating, setUpdating] = useState<Machine | null>(null);
   const user = useUser();
@@ -63,8 +63,8 @@ export function Machines() {
       danger: true,
     });
     if (!ok) return;
-    const r = await api.del<{ ok: boolean; uninstall?: string }>(`/machines/${m.id}`).catch((e) => (toast.error(e), null));
-    if (r?.uninstall) setRemoved({ name: m.name, command: r.uninstall });
+    const r = await api.del<{ ok: boolean; uninstall?: string; uninstallWindows?: string }>(`/machines/${m.id}`).catch((e) => (toast.error(e), null));
+    if (r?.uninstall) setRemoved({ name: m.name, command: r.uninstall, windows: r.uninstallWindows });
     load();
   };
 
@@ -114,6 +114,12 @@ export function Machines() {
           <p className="sub" style={{ marginTop: 10 }}>
             Si l'agent a été installé en root (service système), lance-la avec <code>sudo sh</code> à la place de <code>sh</code>.
           </p>
+          {removed.windows && (
+            <>
+              <p style={{ marginTop: 14 }}>Sous Windows, dans PowerShell lancé en administrateur :</p>
+              <Code text={removed.windows} />
+            </>
+          )}
           <div className="modal-actions">
             <button className="btn btn-primary" onClick={() => setRemoved(null)}>
               Fermer
@@ -467,7 +473,7 @@ function FolderedList(p: {
 /** Pairing with a short code typed on the machine: for consoles without copy-paste. */
 function PairingModal({ onClose, onShare }: { onClose: () => void; onShare: (machineId: string) => void }) {
   const keys = useKeys();
-  const [pairing, setPairing] = useState<{ code: string; command: string; expiresAt: number } | null>(null);
+  const [pairing, setPairing] = useState<{ code: string; command: string; windowsCommand?: string; expiresAt: number } | null>(null);
   const [claim, setClaim] = useState<{ agentPub: string; agentName: string; fingerprint: string } | null>(null);
   const [name, setName] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -478,7 +484,7 @@ function PairingModal({ onClose, onShare }: { onClose: () => void; onShare: (mac
 
   useEffect(() => {
     api
-      .post<{ code: string; command: string; expiresAt: number }>("/machines/pairings")
+      .post<{ code: string; command: string; windowsCommand?: string; expiresAt: number }>("/machines/pairings")
       .then(setPairing)
       .catch((e) => {
         toast.error(e);
@@ -590,6 +596,12 @@ function PairingModal({ onClose, onShare }: { onClose: () => void; onShare: (mac
                   Pas de curl ? <code>{pairing.command.replace(/^curl -fsSL (\S+) \| sh$/, "wget -qO- $1 | sh")}</code>
                 </p>
               )}
+              {pairing.windowsCommand && (
+                <>
+                  <p style={{ marginTop: 14 }}>Sur Windows 10 (1809) ou 11, dans PowerShell lancé en administrateur :</p>
+                  <div className="codebox pair-cmd">{pairing.windowsCommand}</div>
+                </>
+              )}
               <p style={{ marginTop: 14 }}>
                 Code : <b className="pair-code mono">{pairing.code}</b> · valable encore {Math.floor(left / 60)} min {String(left % 60).padStart(2, "0")} s, une seule
                 fois.
@@ -680,7 +692,7 @@ function EnrollmentModal({ enrollment, onClose, onShare }: { enrollment: Enrollm
       <details style={{ marginTop: 8, fontSize: 14, color: "var(--text-2)" }}>
         <summary style={{ cursor: "pointer", fontWeight: 600 }}>Installation manuelle</summary>
         <p style={{ marginTop: 10 }}>
-          Télécharge <code>{enrollment.server}/downloads/excalibash-agent-&lt;linux|darwin&gt;-&lt;amd64|arm64&gt;</code> puis :
+          Télécharge <code>{enrollment.server}/downloads/excalibash-agent-&lt;linux|darwin|windows&gt;-&lt;amd64|arm64&gt;</code> puis :
         </p>
         <Code text={manual} />
       </details>

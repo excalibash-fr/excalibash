@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -123,13 +124,21 @@ func probeAll(targets []string, pinger func(netip.Addr) probeResult) map[string]
 	return results
 }
 
-var pingTime = regexp.MustCompile(`time[=<]\s*([0-9.]+)\s*ms`)
+// pingTime reads the round trip of a reply: "time=1.2 ms" (Unix), "time<1ms" or, on a French
+// Windows, "temps=3 ms".
+var pingTime = regexp.MustCompile(`(?:time|temps)[=<]\s*([0-9.,]+)\s*ms`)
 
 // pingArgs is the system ping command for one echo request with a short timeout.
 func pingArgs(addr netip.Addr) (string, []string) {
 	ip := addr.Unmap().String()
 	v6 := addr.Unmap().Is6()
 	switch runtime.GOOS {
+	case "windows":
+		args := []string{"-n", "1", "-w", "2000"}
+		if v6 {
+			args = append(args, "-6")
+		}
+		return "ping", append(args, ip)
 	case "darwin":
 		if v6 {
 			return "ping6", []string{"-n", "-c", "1", ip}
@@ -155,9 +164,15 @@ func ping(addr netip.Addr) probeResult {
 	if err != nil {
 		return probeResult{}
 	}
+	m := pingTime.FindSubmatch(outb)
+	// Windows ping succeeds on "Destination host unreachable" sent back by a router: only a
+	// reply with a time counts.
+	if m == nil && runtime.GOOS == "windows" {
+		return probeResult{}
+	}
 	r := probeResult{Up: true, Ms: float64(time.Since(start).Microseconds()) / 1000}
-	if m := pingTime.FindSubmatch(outb); m != nil {
-		if v, err := strconv.ParseFloat(string(m[1]), 64); err == nil {
+	if m != nil {
+		if v, err := strconv.ParseFloat(strings.Replace(string(m[1]), ",", ".", 1), 64); err == nil {
 			r.Ms = v
 		}
 	}

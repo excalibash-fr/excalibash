@@ -20,7 +20,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -204,7 +203,7 @@ func checkUpgrade(current, candidate string, allowDev bool) error {
 type swapState struct{ exe, old string }
 
 // restore puts the previous executable back over the new one.
-func (s *swapState) restore() error { return os.Rename(s.old, s.exe) }
+func (s *swapState) restore() error { return replaceFile(s.old, s.exe) }
 
 type updater struct {
 	auth     []byte
@@ -235,7 +234,7 @@ func newUpdater(auth []byte) *updater {
 		client:   &http.Client{},
 		exePath:  realExecutable,
 		platform: runtime.GOOS + "-" + runtime.GOARCH,
-		execFn:   syscall.Exec,
+		execFn:   reexec,
 		environ:  os.Environ,
 		flush:    flushOutbox,
 	}
@@ -466,7 +465,7 @@ func (u *updater) install(ctx context.Context, rep *reporter) (*swapState, strin
 		os.Remove(tmp)
 		return nil, "", err
 	}
-	os.Remove(old)
+	removeOld(old)
 	if err := os.Rename(exe, old); err != nil {
 		os.Remove(tmp)
 		return nil, "", fmt.Errorf("remplacement impossible (%s) : %w", dir, err)
@@ -622,7 +621,7 @@ func startTrial() *trial {
 	}
 	t := &trial{
 		oldVersion: oldVersion, exe: exe, old: filepath.Join(filepath.Dir(exe), updateOldName),
-		started: time.Now(), window: trialWindow, execFn: syscall.Exec, environ: os.Environ,
+		started: time.Now(), window: trialWindow, execFn: reexec, environ: os.Environ,
 		done: make(chan struct{}),
 	}
 	go t.watch()
@@ -636,7 +635,7 @@ func (t *trial) succeed() {
 	}
 	t.once.Do(func() {
 		close(t.done)
-		os.Remove(t.old)
+		removeOld(t.old)
 		log.Printf("update: now running %s (was %s)", version, t.oldVersion)
 	})
 }
@@ -663,7 +662,7 @@ func (t *trial) watch() {
 
 // rollback puts the previous binary back and starts it.
 func (t *trial) rollback() error {
-	if err := os.Rename(t.old, t.exe); err != nil {
+	if err := replaceFile(t.old, t.exe); err != nil {
 		return err
 	}
 	return t.execFn(t.exe, os.Args, rollbackEnv(t.environ()))

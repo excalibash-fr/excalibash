@@ -150,8 +150,11 @@ export type RemoteTarget = {
   /**
    * "jupyter" runs a Jupyter kernel on the machine itself (same authority as a local shell) and speaks the
    * JSON-lines protocol of board/kernelProtocol.ts: it has no host or port (send "" and 0), only cwd / kernel.
+   *
+   * "vnc" is a remote desktop: the agent relays the VNC server's bytes for the browser's VNC client
+   * (board/VncWindow.tsx); no user and no jump host.
    */
-  kind: "telnet" | "ssh" | "raw" | "jupyter";
+  kind: "telnet" | "ssh" | "raw" | "jupyter" | "vnc";
   host: string;
   port: number;
   /** Jupyter only: absolute or "~/"-relative working directory (the agent's home when absent). */

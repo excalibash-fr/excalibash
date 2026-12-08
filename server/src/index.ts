@@ -16,6 +16,7 @@ import { getItem, isTrashed, roleOn } from "./access.ts";
 import { joinBoard, flushAllRooms } from "./rooms.ts";
 import { authenticateAgent, handleAgent } from "./terminals.ts";
 import { installScript, uninstallScript, updateScript } from "./install.ts";
+import { pairScriptWindows, uninstallScriptWindows } from "./installWindows.ts";
 import { pairScript, pairingAgentApi, pairingOwnerApi } from "./api/pairing.ts";
 import { accountApi } from "./api/account.ts";
 import { tunnelsApi } from "./api/tunnels.ts";
@@ -143,7 +144,7 @@ app.use("/api", (err: any, _req: Request, res: Response, _next: NextFunction) =>
   res.status(500).json({ error: "Erreur serveur" });
 });
 
-const AGENT_FILE = /^excalibash-agent-(linux|darwin)-(amd64|arm64)$/;
+const AGENT_FILE = /^excalibash-agent-(linux|darwin|windows)-(amd64|arm64)$/;
 const MCP_FILE = /^excalibash-mcp\.mjs$/;
 
 /** Directory a downloadable file lives in, by strict filename match (no path traversal possible). */
@@ -154,9 +155,18 @@ function downloadDir(file: string): string | null {
 }
 
 app.get("/p/:code", (req, res) => {
+  const code = String(req.params.code);
+  if (/\.ps1$/i.test(code)) {
+    const script = pairScriptWindows(publicUrl(req), code.slice(0, -4), pinFor(req));
+    res.type("text/plain; charset=utf-8").set("Cache-Control", "no-store").send(script);
+    return;
+  }
   res.type("text/x-shellscript").set("Cache-Control", "no-store").send(pairScript(publicUrl(req), String(req.params.code), pinFor(req)));
 });
 
+app.get("/uninstall.ps1", (_req, res) => {
+  res.type("text/plain; charset=utf-8").set("Cache-Control", "no-store").send(uninstallScriptWindows());
+});
 app.get("/uninstall.sh", (_req, res) => {
   res.type("text/x-shellscript").set("Cache-Control", "no-store").send(uninstallScript());
 });

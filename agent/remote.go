@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"regexp"
@@ -97,6 +98,12 @@ func (t *target) validate() error {
 	case "jupyter":
 		return t.validateJupyter()
 	case "telnet", "ssh", "raw":
+	case "vnc":
+		// A byte stream for the browser's VNC client: no jump host (its prompts would land in the
+		// stream), no user.
+		if len(t.Via) > 0 || t.User != "" {
+			return badTarget("une connexion VNC n'a ni rebond ni utilisateur")
+		}
 	default:
 		return badTarget("type de connexion inconnu")
 	}
@@ -104,7 +111,7 @@ func (t *target) validate() error {
 		return badTarget("adresse d'hôte incorrecte")
 	}
 	if t.Port == 0 && t.Kind != "raw" {
-		t.Port = map[string]int{"telnet": 23, "ssh": 22}[t.Kind]
+		t.Port = map[string]int{"telnet": 23, "ssh": 22, "vnc": 5900}[t.Kind]
 	}
 	if t.Port < 1 || t.Port > 65535 {
 		return badTarget("port hors de 1 à 65535")
@@ -150,7 +157,7 @@ func startRemote(t target, cols, rows uint16) *remote {
 		ended: make(chan struct{}), cols: cols, rows: rows,
 	}
 	go func() {
-		if t.Kind != "jupyter" { // a Jupyter stream carries protocol lines only
+		if t.Kind != "jupyter" && t.Kind != "vnc" { // these streams carry their protocol only
 			hostname, _ := os.Hostname()
 			r.printf("\x1b[90mConnexion à %s (%s) depuis %s%s…\x1b[0m\r\n", t.addr(), t.Kind, hostname, t.viaText())
 		}
@@ -240,9 +247,19 @@ func (r *remote) setResize(fn func(cols, rows uint16)) {
 	r.mu.Unlock()
 }
 
+// printf writes a message in the terminal. A VNC stream is read by the browser's VNC client,
+// where text would be garbage: its messages go to the agent's log, and the browser reports the end.
 func (r *remote) printf(format string, args ...any) {
+	if r.t.Kind == "vnc" {
+		log.Printf("vnc %s: %s", r.t.addr(), strings.TrimSpace(stripANSI(fmt.Sprintf(format, args...))))
+		return
+	}
 	fmt.Fprintf(r.outW, format, args...)
 }
+
+var ansiSeq = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+
+func stripANSI(s string) string { return ansiSeq.ReplaceAllString(s, "") }
 
 // dial opens the connection to the target, through the jump hosts if any. Everything it opens
 // is closed as soon as the session ends or is killed.

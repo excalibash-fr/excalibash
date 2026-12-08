@@ -6,11 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"time"
 )
 
@@ -63,6 +64,9 @@ func validateCapture(iface, filter string, exclude *serverLink) ([]string, error
 }
 
 func findTcpdump() (string, error) {
+	if runtime.GOOS == "windows" {
+		return "", errors.New("la capture réseau n'est pas encore disponible sur un agent Windows")
+	}
 	if p, err := exec.LookPath("tcpdump"); err == nil {
 		return p, nil
 	}
@@ -162,8 +166,14 @@ func (h *fileHub) capture(x *xfer, op fileOp) {
 	defer cancel()
 	x.stop.Store(&cancel)
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) } // flushes, then exits
+	prepareGroup(cmd)
+	var group atomic.Pointer[procGroup] // set right after Start; Cancel may run before
+	cmd.Cancel = func() error {         // flushes, then exits
+		if g := group.Load(); g != nil {
+			return g.terminate()
+		}
+		return cmd.Process.Kill()
+	}
 	cmd.WaitDelay = 3 * time.Second
 	var stderr headBuffer
 	cmd.Stderr = &stderr
@@ -180,8 +190,10 @@ func (h *fileHub) capture(x *xfer, op fileOp) {
 		s.fail("lancement de tcpdump impossible : " + errText(err))
 		return
 	}
+	g := newGroup(cmd)
+	group.Store(g)
 	defer func() { // whatever happens, nothing outlives the transfer
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		g.kill()
 		_ = cmd.Wait()
 	}()
 

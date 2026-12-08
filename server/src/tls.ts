@@ -281,3 +281,12 @@ function redirect(req: IncomingMessage, res: ServerResponse, port: number): void
   }
   res.writeHead(308, { Location: to, "Content-Type": "text/plain; charset=utf-8" }).end(`HTTPS : ${to}\n`);
 }
+
+/**
+ * SHA-256 of the certificate (hex, no separators) wherever pinFor applies. Windows PowerShell
+ * cannot check an SPKI pin before it has the agent, but it can compare this in its validation callback.
+ */
+export function certHashFor(req: IncomingMessage): string | null {
+  if (!tls || !pinFor(req)) return null;
+  return new X509Certificate(tls.cert).fingerprint256.replace(/:/g, "");
+}
