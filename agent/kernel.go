@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -64,7 +67,8 @@ func (t *target) validateJupyter() error {
 		if len(t.Cwd) > maxCwdLen || !utf8.ValidString(t.Cwd) || strings.ContainsAny(t.Cwd, "\x00\r\n") {
 			return badTarget("répertoire de travail incorrect")
 		}
-		if !strings.HasPrefix(t.Cwd, "/") && t.Cwd != "~" && !strings.HasPrefix(t.Cwd, "~/") {
+		// filepath.IsAbs also accepts C:\… on Windows.
+		if !strings.HasPrefix(t.Cwd, "/") && !filepath.IsAbs(t.Cwd) && t.Cwd != "~" && !strings.HasPrefix(t.Cwd, "~/") {
 			return badTarget("le répertoire de travail doit être absolu ou commencer par ~/")
 		}
 	}
@@ -80,8 +84,14 @@ func (t target) describeJupyter() string {
 }
 
 func findPython() (string, error) {
-	for _, name := range []string{"python3", "python"} {
-		if p, err := exec.LookPath(name); err == nil {
+	names := []string{"python3", "python"}
+	if runtime.GOOS == "windows" {
+		names = []string{"python", "py", "python3"}
+	}
+	for _, name := range names {
+		p, err := exec.LookPath(name)
+		// Windows ships python.exe / python3.exe stubs in WindowsApps that only open the Store.
+		if err == nil && !strings.Contains(strings.ToLower(p), `\windowsapps\`) {
 			return p, nil
 		}
 	}
@@ -178,10 +188,16 @@ func (r *remote) runJupyter() int {
 	cmd := exec.CommandContext(r.ctx, py, "-u", "-I", "-c", kernelBridge, r.t.Kernel, r.t.Cwd)
 	cmd.Dir = pickCwd()
 	cmd.Env = shellEnv()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	prepareGroup(cmd)
 	setParentDeathSignal(cmd.SysProcAttr)
+	var group atomic.Pointer[procGroup] // set right after Start; Cancel may run before
 	// Cancellation: ask the bridge to stop (it shuts the kernel down), then Go kills it.
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.Cancel = func() error {
+		if g := group.Load(); g != nil {
+			return g.terminate()
+		}
+		return cmd.Process.Kill()
+	}
 	cmd.WaitDelay = kernelStopGrace
 	cmd.Stderr = muxWriter{mux}
 	stdin, err := cmd.StdinPipe()
@@ -198,8 +214,9 @@ func (r *remote) runJupyter() int {
 		kernelEvent(r.outW, map[string]any{"ev": "fatal", "error": "lancement de Python impossible : " + errText(err)})
 		return 1
 	}
-	pgid := cmd.Process.Pid
-	defer func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }() // nothing outlives the session
+	g := newGroup(cmd)
+	group.Store(g)
+	defer g.kill() // nothing outlives the session
 
 	go func() {
 		r.pumpInput(stdin)

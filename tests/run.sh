@@ -72,12 +72,19 @@ fi
 node --disable-warning=ExperimentalWarning --experimental-strip-types server/src/lockout.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types server/src/totp.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/agentCaps.test.ts
+node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/vncChannel.test.ts
+node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/rdpSocket.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/agentUpdate.test.ts
+node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/machineFolders.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/topology.test.ts
+node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/drawio.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/captureManager.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/configGen.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/schemaCheck.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/kernelProtocol.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/code.test.ts
-node --disable-warning=ExperimentalWarning --experimental-transform-types web/src/board/notebook.test.ts
+# Ce test a besoin de la transformation TypeScript (Node 24) ; Node 26 n'a plus l'option et n'en a plus besoin.
+TS_TRANSFORM=--experimental-transform-types
+node --disable-warning=ExperimentalWarning $TS_TRANSFORM -e '' 2>/dev/null || TS_TRANSFORM=--experimental-strip-types
+node --disable-warning=ExperimentalWarning $TS_TRANSFORM web/src/board/notebook.test.ts
 TLS_PORT=${TLS_PORT:-6791} TLS_PROXY_PORT=${TLS_PROXY_PORT:-6792} node --disable-warning=ExperimentalWarning tests/tls.mts

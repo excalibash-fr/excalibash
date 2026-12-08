@@ -94,6 +94,8 @@ func TestParseTarget(t *testing.T) {
 		`{"kind":"telnet","host":"192.168.1.1"}`:                          {Kind: "telnet", Host: "192.168.1.1", Port: 23, HostKeyCheck: "tofu"},
 		`{"kind":"ssh","host":"fe80::1","user":"admin@corp","x":1}`:       {Kind: "ssh", Host: "fe80::1", Port: 22, User: "admin@corp", HostKeyCheck: "tofu"},
 		`{"kind":"raw","host":"ts.local","port":7001}`:                    {Kind: "raw", Host: "ts.local", Port: 7001, HostKeyCheck: "tofu"},
+		`{"kind":"vnc","host":"10.0.0.5"}`:                                {Kind: "vnc", Host: "10.0.0.5", Port: 5900, HostKeyCheck: "tofu"},
+		`{"kind":"rdp","host":"10.0.0.6"}`:                                {Kind: "rdp", Host: "10.0.0.6", Port: 3389, HostKeyCheck: "tofu"},
 		`{"kind":"ssh","host":"h","port":2222,"hostKeyCheck":"off"}`:      {Kind: "ssh", Host: "h", Port: 2222, HostKeyCheck: "off"},
 		`{"kind":"ssh","host":"h","legacyKex":true,"legacyCiphers":true}`: {Kind: "ssh", Host: "h", Port: 22, LegacyKex: true, LegacyCiphers: true, HostKeyCheck: "tofu"},
 		`{"kind":"telnet","host":"sw","via":[{"host":"r1","user":"a"},{"kind":"ssh","host":"r2","port":2222}]}`: {
@@ -115,6 +117,10 @@ func TestParseTarget(t *testing.T) {
 		`{"kind":"ssh","host":"[::1]","port":22}`,
 		`{"kind":"ssh","host":"` + strings.Repeat("a", 254) + `","port":22}`,
 		`{"kind":"raw","host":"h"}`,
+		`{"kind":"vnc","host":"h","user":"u"}`,
+		`{"kind":"vnc","host":"h","via":[{"host":"r1"}]}`,
+		`{"kind":"rdp","host":"h","user":"u"}`,
+		`{"kind":"rdp","host":"h","via":[{"host":"r1"}]}`,
 		`{"kind":"ssh","host":"h","port":0.5}`,
 		`{"kind":"ssh","host":"h","port":"22"}`,
 		`{"kind":"ssh","host":"h","port":65536}`,
@@ -242,6 +248,32 @@ func TestRemoteUnreachable(t *testing.T) {
 	}
 	if out := tm.output(); !strings.Contains(out, "Impossible de joindre 127.0.0.1:") {
 		t.Fatalf("unexpected output %q", out)
+	}
+}
+
+// A VNC stream carries the target's bytes only: no banner, no closing message.
+func TestRemoteVNCIsClean(t *testing.T) {
+	ln, port := listen(t)
+	got := make(chan []byte, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		conn.Write([]byte("RFB 003.008\n"))
+		b := make([]byte, 12)
+		n, _ := io.ReadFull(conn, b)
+		got <- b[:n]
+		conn.Close()
+	}()
+	tm := startTerm(t, target{Kind: "vnc", Host: "127.0.0.1", Port: port})
+	tm.r.Write([]byte("RFB 003.008\n"))
+	if b := <-got; string(b) != "RFB 003.008\n" {
+		t.Fatalf("target received %q", b)
+	}
+	tm.exit(t)
+	if out := tm.output(); out != "RFB 003.008\n" {
+		t.Fatalf("stream %q, want the target's bytes only", out)
 	}
 }
 

@@ -59,7 +59,7 @@ type message struct {
 // agentCaps lists what this binary supports, announced in the hello so the browser can tell an agent
 // that is too old for a feature from one that is merely offline. Add a word here with every new
 // feature the web needs to gate (and to web/src/agentCaps.ts).
-var agentCaps = []string{"files", "capture", "ifaces", "jupyter", "probe", "schema", "update"}
+var agentCaps = []string{"files", "capture", "ifaces", "jupyter", "probe", "schema", "update", "vnc", "rdp"}
 
 // outbox serialises writes to one connection through a single writer goroutine.
 type outbox struct {

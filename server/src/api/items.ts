@@ -62,6 +62,18 @@ itemsApi.put("/library", (req, res) => {
   res.json({ ok: true });
 });
 
+// ---- Machine folders (opaque to the server) ---------------------------------------
+
+itemsApi.get("/machine-folders", (req, res) => {
+  const row = db.prepare("SELECT enc_machine_folders FROM users WHERE id = ?").get(req.user!.id) as { enc_machine_folders: string | null };
+  res.set("Cache-Control", "no-store").json({ encFolders: row.enc_machine_folders });
+});
+
+itemsApi.put("/machine-folders", (req, res) => {
+  db.prepare("UPDATE users SET enc_machine_folders = ? WHERE id = ?").run(blob(req.body.encFolders, 1_000_000), req.user!.id);
+  res.json({ ok: true });
+});
+
 // ---- Listing --------------------------------------------------------------------
 
 itemsApi.get("/tree", (req, res) => {
@@ -189,8 +201,10 @@ itemsApi.post("/items/:id/move", (req, res) => {
       ).run(item.id, uid, ownerKey, uid, Date.now());
     });
   }
-  // Roles may have changed for people who had access through the old parent.
+  // Roles may have changed for people who had access through the old parent: their sessions on
+  // machines (shells, sites) are checked again too.
   evictBoards(subtree(item.id), 4410, "droits modifiés");
+  recheckBoardSessions(boardIdsOf(subtree(item.id)));
   res.json({ ok: true });
 });
 
@@ -367,6 +381,9 @@ itemsApi.post("/items/:id/transfer", (req, res) => {
     db.prepare(`UPDATE items SET owner_id = ? WHERE id IN (${all.map(() => "?").join(",")})`).run(to, ...all.map((i) => i.id));
     db.prepare("UPDATE grants SET role = 'owner' WHERE item_id = ? AND user_id = ?").run(item.id, to);
     db.prepare("UPDATE grants SET role = 'editor' WHERE item_id = ? AND user_id = ?").run(item.id, uid);
+    // An owner grant can linger below the root (an item an editor moved in keeps its owner's grant):
+    // the giver keeps no owner role anywhere in what they gave.
+    db.prepare(`UPDATE grants SET role = 'editor' WHERE role = 'owner' AND user_id = ? AND item_id IN (${all.map(() => "?").join(",")})`).run(uid, ...all.map((i) => i.id));
   });
   evictBoards(all, 4410, "droits modifiés");
   recheckBoardSessions(boardIdsOf(all));

@@ -39,7 +39,7 @@ type manifest struct {
 	Files   map[string]entry `json:"files"`
 }
 
-var platforms = []string{"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"}
+var platforms = []string{"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64", "windows-amd64", "windows-arm64"}
 
 const maxBinary = 64 << 20
 

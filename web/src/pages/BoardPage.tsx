@@ -1,10 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { CaptureUpdateAction, Excalidraw, newElementWith, sceneCoordsToViewportCoords, useHandleLibrary, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, Excalidraw, MainMenu, newElementWith, sceneCoordsToViewportCoords, useHandleLibrary, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { ExcalidrawElement, NonDeleted, ExcalidrawEmbeddableElement, OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import { ArrowLeft, Cable, Check, Cloud, CloudOff, Download, Eye, FileCode, FileCode2, FilePlus2, FolderOpen, Globe, NotebookPen, NotebookText, History, ListChecks, Loader2, Lock, Maximize2, Minimize2, Moon, Palette, Plus, RefreshCw, Server, Share2, Spline, Sun, TerminalSquare } from "lucide-react";
+import { ArrowLeft, Cable, Check, Cloud, CloudOff, Download, Eye, FileCode, FileCode2, FileInput, FilePlus2, FolderOpen, Globe, NotebookPen, NotebookText, History, ListChecks, Loader2, Lock, Maximize2, Minimize2, MonitorUp, Moon, Palette, Plus, RefreshCw, Server, Share2, Spline, Sun, TerminalSquare } from "lucide-react";
 import { useKeys, useUser } from "../auth.tsx";
 import { BoardSession, isRemoteLabel, terminalIdOf, type ConnState, type Peer } from "../board/collab.ts";
 import { TerminalEmbed } from "../board/TerminalEmbed.tsx";
@@ -20,6 +20,10 @@ import { libraryAdapter, type TileIcon } from "../board/personalLibrary.ts";
 import { TileCustomizer, type TilePatch } from "../board/TileCustomizer.tsx";
 import { Avatar, Menu, Modal, confirmDialog, toast, useTheme, type MenuAnchor } from "../components/ui.tsx";
 import { NodeTile } from "../board/NodeTile.tsx";
+import { HelpDialog } from "../board/HelpDialog.tsx";
+import { groupMachines } from "../machineFolders.ts";
+import { useMachineFolders } from "../machineFoldersStore.ts";
+import { drawioElements } from "../board/files.ts";
 import { WebEmbed } from "../board/WebEmbed.tsx";
 import { FilesPanel } from "../board/FilesPanel.tsx";
 import { newDocId } from "../board/sharedDoc.ts";
@@ -51,6 +55,8 @@ import { OutdatedError, supports } from "../agentCaps.ts";
 import { reportOutdated } from "../outdatedBus.ts";
 import { exportDiagram, exportTopology, type TopologyFormat } from "../board/exportDiagram.ts";
 import { FormFrame, MachineField, RemoteForm, useMachineChoice } from "../board/RemoteForm.tsx";
+import { DesktopForm, VncWindow, type DesktopProto, type VncTarget } from "../board/VncWindow.tsx";
+import { RdpWindow } from "../board/RdpWindow.tsx";
 import { HOST_HEADER_RE, HOST_RE, stripBrackets } from "../validators.ts";
 import type { RemoteHop, RemoteTarget } from "../api.ts";
 
@@ -361,15 +367,30 @@ function Editor({ node }: { node: Node }) {
 
   /** Machine picker: for a brand-new node (header button, Alt+T) or a new shell on a node. */
   const [picker, setPicker] = useState<{ anchor: MenuAnchor; nodeId?: string } | null>(null);
+  /** The remote desktop open in this tab (one at a time: its session is ours alone). */
+  const [desktop, setDesktop] = useState<{ key: string; proto: DesktopProto; machine: Machine; target: VncTarget } | null>(null);
+  const openDesktop = (machine: Machine, proto: DesktopProto, target: VncTarget) => {
+    if (!supports(machine.agentCaps, proto)) {
+      const e = new OutdatedError(machine.name, proto);
+      reportOutdated(e);
+      return toast(e.message);
+    }
+    writeStorage(LAST_MACHINE, machine.id);
+    setDesktop({ key: crypto.randomUUID(), proto, machine, target });
+  };
   /** Shell list of a node with several shells, opened by clicking its icon. */
   const [nodeMenu, setNodeMenu] = useState<{ anchor: MenuAnchor; nodeId: string } | null>(null);
+  /** Excalibash's help, shown instead of Excalidraw's (whose dialog stays for drawing shortcuts). */
+  const [helpOpen, setHelpOpen] = useState(false);
+  const drawioInput = useRef<HTMLInputElement>(null);
+  const drawingHelp = useRef(false);
   /**
-   * "Add" dialog: a Telnet / SSH session or a web view. On a node both are offered as tabs; from
+   * "Add" dialog: a Telnet / SSH session, a web view or a remote desktop. On a node all three are tabs; from
    * the machine picker (no node yet) only the Telnet / SSH form, since it creates its node.
    */
   const [access, setAccess] = useState<{
     nodeId?: string;
-    kind: "remote" | "web";
+    kind: AccessKind;
     /** A new session to a device icon's own device: the Telnet / SSH form alone, prefilled. */
     device?: RemoteRef;
     /** A session bouncing through an SSH device icon: the form with its hops prefilled. */
@@ -508,27 +529,45 @@ function Editor({ node }: { node: Node }) {
     return { x: p.x, y: p.y + 6 };
   }, []);
 
-  /** Clicking a node's icon: create its first shell, toggle its only shell, or list its shells. */
-  const onNodeActivate = useCallback(
+  /**
+   * Excalidraw "activates" an icon on any quick click near its center. That used to open or close
+   * its shells, so selecting or moving an icon toggled its windows by surprise. An activated icon
+   * is now only selected (its toolbar shows); opening is a double-click or the toolbar's button.
+   */
+  const onNodeActivate = useCallback((nodeId: string) => {
+    const x = excalidrawRef.current;
+    if (!x) return;
+    deactivate(x);
+    if (editor) x.updateScene({ appState: { selectedElementIds: { [nodeId]: true } } as any, captureUpdate: CaptureUpdateAction.NEVER });
+  }, [editor]);
+
+  /**
+   * Opening a node (double-click, toolbar): never closes anything. Its only window opens (or comes
+   * to the front if already open); with several, a menu lists them; with none, a new shell.
+   */
+  const openNode = useCallback(
     (nodeId: string) => {
       const x = excalidrawRef.current;
-      if (!x) return;
-      deactivate(x);
-      if (!editor) return;
+      if (!x || !editor) return;
       const data = nodeDataOf(findEl(x, nodeId));
       if (!data) return;
       const anchor = anchorBelow(nodeId);
       const webs = data.webs ?? [];
       const codes = data.codes ?? [];
       const notebooks = data.notebooks ?? [];
+      const count = data.shells.length + webs.length + codes.length + notebooks.length;
+      // Already open: only raise it, and the icon stays selected. Taking the focus here would
+      // deselect the icon, so clicking it fast (each pair a double-click) would make its toolbar
+      // vanish and pop in again.
+      const show = (win: ExcalidrawElement | undefined, open: () => void) => (win ? bringToFront(x, win.id) : open());
       // No shell yet: an icon that knows its machine (or its device) opens its own menu, whose
       // "new shell" goes there; only an icon with no known machine asks which one.
-      if (data.shells.length + webs.length + codes.length + notebooks.length === 0) anchor && (nodeMachineId(nodeId) ? setNodeMenu({ anchor, nodeId }) : setPicker({ anchor, nodeId }));
-      else if (data.shells.length === 1 && !webs.length && !codes.length && !notebooks.length) toggleShell(x, nodeId, data.shells[0].terminalId);
-      else if (webs.length === 1 && !data.shells.length && !codes.length && !notebooks.length) toggleWeb(x, nodeId, webs[0].webId);
-      else if (codes.length === 1 && !data.shells.length && !webs.length && !notebooks.length) toggleCode(x, nodeId, codes[0].docId);
-      else if (notebooks.length === 1 && !data.shells.length && !webs.length && !codes.length) toggleNotebook(x, nodeId, notebooks[0].docId);
-      else anchor && setNodeMenu({ anchor, nodeId });
+      if (count === 0) anchor && (nodeMachineId(nodeId) ? setNodeMenu({ anchor, nodeId }) : setPicker({ anchor, nodeId }));
+      else if (count > 1) anchor && setNodeMenu({ anchor, nodeId });
+      else if (data.shells.length) show(openWindowOf(x, data.shells[0].terminalId), () => openShell(x, nodeId, data.shells[0].terminalId));
+      else if (webs.length) show(openWebWindowOf(x, webs[0].webId), () => openWeb(x, nodeId, webs[0].webId));
+      else if (codes.length) show(openCodeWindowOf(x, codes[0].docId), () => openCode(x, nodeId, codes[0].docId));
+      else show(openNotebookWindowOf(x, notebooks[0].docId), () => openNotebook(x, nodeId, notebooks[0].docId));
     },
     [editor, anchorBelow],
   );
@@ -612,6 +651,7 @@ function Editor({ node }: { node: Node }) {
     if (!editor) return;
     const onKey = async (e: KeyboardEvent) => {
       if (!e.altKey || e.code !== "KeyT" || e.ctrlKey || e.metaKey) return;
+      if (inRemoteDesktop(e)) return; // the key belongs to the remote machine
       e.preventDefault();
       e.stopPropagation();
       const last = readStorage(LAST_MACHINE);
@@ -636,7 +676,7 @@ function Editor({ node }: { node: Node }) {
   useEffect(() => {
     if (!editor) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.altKey || e.code !== "KeyR" || e.ctrlKey || e.metaKey || !selTermRef.current) return;
+      if (!e.altKey || e.code !== "KeyR" || e.ctrlKey || e.metaKey || !selTermRef.current || inRemoteDesktop(e)) return;
       e.preventDefault();
       e.stopPropagation();
       reduce(selTermRef.current.id);
@@ -670,6 +710,14 @@ function Editor({ node }: { node: Node }) {
     (elements: readonly OrderedExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
       session.handleChange(elements, files);
       const xc = excalidrawRef.current;
+      // The "?" button, the menu's Help and the "?" key all open Excalidraw's help dialog: show
+      // Excalibash's instead, unless it asked for the drawing shortcuts.
+      if (appState.openDialog?.name === "help") {
+        if (!drawingHelp.current && xc) {
+          xc.updateScene({ appState: { openDialog: null } as any, captureUpdate: CaptureUpdateAction.NEVER });
+          setHelpOpen(true);
+        }
+      } else drawingHelp.current = false;
       if (cableModeRef.current && xc) {
         if (appState.newElement?.type === "arrow") pendingCable.current = appState.newElement.id;
         const idle = !appState.newElement && !appState.multiElement && appState.cursorButton === "up";
@@ -746,7 +794,9 @@ function Editor({ node }: { node: Node }) {
       const active = appState.activeEmbeddable?.element.id === el?.id && appState.activeEmbeddable?.state === "active";
       const x = excalidrawRef.current;
       const next =
-        el && (tid || nd) && !el.isDeleted && !active && !appState.isResizing && !appState.isRotating
+        // An icon is only "active" for an instant (each click on it is turned back into a plain
+        // selection): keep its toolbar, so it doesn't vanish and pop in again at every click.
+        el && (tid || nd) && !el.isDeleted && (!active || nd) && !appState.isResizing && !appState.isRotating
           ? {
               id: el.id,
               kind: nd ? ("node" as const) : windowNodeId(el) ? ("window" as const) : ("legacy" as const),
@@ -990,12 +1040,69 @@ function Editor({ node }: { node: Node }) {
     return () => document.removeEventListener("pointerdown", onDown, true);
   }, [editor]);
 
-  /** Double-click on a terminal's title bar hides / reduces it, whether active or just selected. */
+  /** A draw.io file dropped into this board: its pages side by side, centered in the view, selected. */
+  const importDrawio = useCallback(async (file: File) => {
+    const x = excalidrawRef.current;
+    if (!x) return;
+    try {
+      const pages = await drawioElements(await file.text(), true);
+      const added: any[] = [];
+      let offset = 0;
+      for (const p of pages) {
+        const live = p.elements.filter((e) => !e.isDeleted);
+        if (!live.length) continue;
+        const minX = Math.min(...live.map((e) => e.x));
+        // Group ids come from draw.io's cell ids, which repeat across pages and copies of a file:
+        // fresh ones per page, or importing twice would tie the copies' groups together.
+        const groups = new Map<string, string>();
+        const fresh = (g: string) => groups.get(g) ?? (groups.set(g, crypto.randomUUID()), groups.get(g)!);
+        added.push(...live.map((e) => ({ ...e, x: e.x - minX + offset, groupIds: (e.groupIds ?? []).map(fresh) })));
+        offset += Math.max(...live.map((e) => e.x + e.width)) - minX + 120;
+      }
+      if (!added.length) return toast("Ce schéma draw.io est vide");
+      const st = x.getAppState();
+      const minX = Math.min(...added.map((e) => e.x));
+      const minY = Math.min(...added.map((e) => e.y));
+      const w = Math.max(...added.map((e) => e.x + e.width)) - minX;
+      const h = Math.max(...added.map((e) => e.y + e.height)) - minY;
+      const c = viewportCoordsToSceneCoords({ clientX: st.offsetLeft + st.width / 2, clientY: st.offsetTop + st.height / 2 }, st);
+      const dx = c.x - w / 2 - minX;
+      const dy = c.y - h / 2 - minY;
+      const placed = added.map((e) => newElementWith(e, { x: e.x + dx, y: e.y + dy }));
+      x.updateScene({
+        elements: [...x.getSceneElementsIncludingDeleted(), ...placed],
+        appState: { selectedElementIds: Object.fromEntries(placed.filter((e) => !(e as any).containerId).map((e) => [e.id, true])) } as any,
+        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      });
+      toast(pages.length > 1 ? `${pages.length} pages draw.io importées` : "Schéma draw.io importé");
+    } catch (e) {
+      toast.error(e instanceof Error && /draw\.io/.test(e.message) ? `${file.name} : ${e.message}` : e);
+    }
+  }, []);
+
+  /**
+   * Double-click on a node's icon opens it; on a terminal's title bar, hides / reduces it, whether
+   * active or just selected.
+   */
   const onCanvasDoubleClick = useCallback(
     (e: React.MouseEvent) => {
       const x = excalidrawRef.current;
       if (!x || !editor || (e.target as HTMLElement).closest("button")) return;
       const { x: sx, y: sy } = viewportCoordsToSceneCoords({ clientX: e.clientX, clientY: e.clientY }, x.getAppState());
+      // The topmost embed under the pointer (icons and windows are embeds; drawings such as a
+      // cable passing over an icon don't hide it). A window above the icon wins.
+      const top = [...x.getSceneElements()]
+        .reverse()
+        .find((el) => !el.isDeleted && el.type === "embeddable" && sx >= el.x && sx <= el.x + el.width && sy >= el.y && sy <= el.y + el.height);
+      if (top && nodeDataOf(top)) {
+        e.preventDefault();
+        e.stopPropagation(); // Excalidraw would activate it (or edit a label)
+        // After Excalidraw's own delayed activation of the first click (100 ms), so the opened
+        // shell keeps the focus.
+        const id = top.id;
+        setTimeout(() => openNode(id), 150);
+        return;
+      }
       const hit = [...x.getSceneElements()]
         .reverse()
         .find(
@@ -1012,7 +1119,7 @@ function Editor({ node }: { node: Node }) {
       e.stopPropagation(); // keep Excalidraw from treating it as "edit / enter element"
       reduce(hit.id);
     },
-    [editor, reduce],
+    [editor, reduce, openNode],
   );
 
   const updateTerminalRef = useRef(updateTerminal);
@@ -1319,7 +1426,48 @@ function Editor({ node }: { node: Node }) {
             if (element.link?.startsWith(LINK_BASE)) event.preventDefault();
           }}
           UIOptions={{ canvasActions: { saveToActiveFile: false, toggleTheme: true, loadScene: editor } }}
+        >
+          {/* Excalidraw's menu without its "Excalidraw links" section. */}
+          <MainMenu>
+            <MainMenu.DefaultItems.LoadScene />
+            {editor && (
+              <MainMenu.Item icon={<FileInput size={16} />} onSelect={() => drawioInput.current?.click()}>
+                Importer un schéma draw.io…
+              </MainMenu.Item>
+            )}
+            <MainMenu.DefaultItems.Export />
+            <MainMenu.DefaultItems.SaveAsImage />
+            <MainMenu.DefaultItems.SearchMenu />
+            <MainMenu.DefaultItems.Help />
+            <MainMenu.DefaultItems.ClearCanvas />
+            <MainMenu.Separator />
+            <MainMenu.DefaultItems.ToggleTheme />
+            <MainMenu.DefaultItems.ChangeCanvasBackground />
+          </MainMenu>
+        </Excalidraw>
+        <input
+          ref={drawioInput}
+          type="file"
+          hidden
+          accept=".drawio,.dio,.xml"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void importDrawio(f);
+          }}
         />
+        {helpOpen && (
+          <HelpDialog
+            onClose={() => setHelpOpen(false)}
+            onDrawingHelp={() => {
+              setHelpOpen(false);
+              drawingHelp.current = true;
+              excalidrawRef.current?.updateScene({ appState: { openDialog: { name: "help" } } as any, captureUpdate: CaptureUpdateAction.NEVER });
+              // Focus inside it, or Escape would not close it (Excalidraw listens on the dialog).
+              setTimeout(() => document.querySelector<HTMLElement>(".HelpDialog .Modal__content")?.focus(), 50);
+            }}
+          />
+        )}
         <CaptureDock manager={captures} />
         {schema && <SchemaPanel report={schema} editor={editor} labelOf={schemaEndLabel} onFix={fixSchema} onRecheck={() => void runSchema()} onClose={() => setSchema(null)} />}
         {updatingAgents && latestRelease && (
@@ -1389,6 +1537,25 @@ function Editor({ node }: { node: Node }) {
           <div className="term-float" style={{ left: selTerm.left, top: selTerm.top }}>
             {selTerm.kind === "node" ? (
               <>
+                {(() => {
+                  const items = [...selTerm.shells, ...selTerm.webs, ...selTerm.codes, ...selTerm.notebooks];
+                  if (!items.length) return null;
+                  const anyOpen = items.some((it) => it.open);
+                  return (
+                    <>
+                      {anyOpen ? (
+                        <button onClick={() => toggleAll(excalidrawRef.current!, selTerm.id)} title="Masquer toutes ses fenêtres (les shells continuent) — Alt+R">
+                          <Minimize2 size={14} /> Masquer
+                        </button>
+                      ) : (
+                        <button className="primary" onClick={() => openNode(selTerm.id)} title="Ouvrir (ou double-clic sur l'icône)">
+                          <Maximize2 size={14} /> Ouvrir
+                        </button>
+                      )}
+                      <span className="sep" />
+                    </>
+                  );
+                })()}
                 {selTerm.shells.map((sh, i) => {
                   const t = session.terminals.get(sh.id);
                   return (
@@ -1475,7 +1642,7 @@ function Editor({ node }: { node: Node }) {
                 {/* A device has no agent: only an SSH one can be bounced through, and no site. */}
                 {(!selTerm.remote || selTerm.bounce) && (
                   <button
-                    title={selTerm.remote ? "Rebondir depuis cet équipement (SSH) vers un autre" : "Ajouter : Telnet / SSH vers un équipement, ou site web de la machine"}
+                    title={selTerm.remote ? "Rebondir depuis cet équipement (SSH) vers un autre" : "Ajouter : Telnet / SSH vers un équipement, site web ou bureau à distance de la machine"}
                     onClick={() => addOnNode(selTerm.id)}
                   >
                     <Plus size={14} />
@@ -1676,9 +1843,23 @@ function Editor({ node }: { node: Node }) {
                   }
                 }}
               />
+              <DesktopForm
+                defaultHost={device?.target.host}
+                defaultMachineId={nodeMachineId(nodeId) ?? readStorage(LAST_MACHINE)}
+                onCreate={(machine, proto, target) => {
+                  setAccess(null);
+                  openDesktop(machine, proto, target);
+                }}
+              />
             </AccessDialog>
           );
         })()}
+      {desktop &&
+        (desktop.proto === "rdp" ? (
+          <RdpWindow key={desktop.key} session={session} machine={desktop.machine} target={desktop.target} onClose={() => setDesktop(null)} />
+        ) : (
+          <VncWindow key={desktop.key} session={session} machine={desktop.machine} target={desktop.target} onClose={() => setDesktop(null)} />
+        ))}
       {cableEdit &&
         (() => {
           const x = excalidrawRef.current;
@@ -1831,11 +2012,15 @@ function ConnBadge({ state }: { state: ConnState }) {
 
 function MachinePicker({ anchor, onClose, onPick, onRemote }: { anchor: MenuAnchor; onClose: () => void; onPick: (m: Machine) => void; onRemote: () => void }) {
   const keys = useKeys();
+  const user = useUser();
   const [machines, setMachines] = useState<Machine[] | null>(null);
+  const [folders] = useMachineFolders(user, keys);
   useEffect(() => {
     listMachines(keys).then(setMachines).catch(toast.error);
   }, [keys]);
   const last = readStorage(LAST_MACHINE);
+  // In the user's folders (Machines page), when there are some.
+  const groups = machines && folders?.folders.length ? groupMachines(machines, folders, "", false) : machines ? [{ folder: null, machines }] : [];
   return (
     <Menu anchor={anchor} onClose={onClose} align="right">
       <div className="menu-label">Ouvrir un terminal sur…</div>
@@ -1849,7 +2034,13 @@ function MachinePicker({ anchor, onClose, onPick, onRemote }: { anchor: MenuAnch
           Aucune machine. Ajoute un agent sur une de tes machines pour ouvrir des terminaux, ou demande à quelqu'un de te partager la sienne.
         </div>
       )}
-      {machines?.map((m) => (
+      {groups.map((g) => [
+        groups.length > 1 && (
+          <div key={`f:${g.folder?.id ?? ""}`} className="menu-label">
+            {g.folder?.name ?? "Sans dossier"}
+          </div>
+        ),
+        ...g.machines.map((m) => (
         <button key={m.id} className="menu-item" disabled={!m.online} onClick={() => onPick(m)} title={m.online ? undefined : "Hors ligne"}>
           <span className={`dot ${m.online ? "on" : ""}`} />
           <span style={{ flex: 1 }}>
@@ -1859,7 +2050,8 @@ function MachinePicker({ anchor, onClose, onPick, onRemote }: { anchor: MenuAnch
           </span>
           {m.id === last && <Check size={14} style={{ color: "var(--muted)" }} />}
         </button>
-      ))}
+        )),
+      ])}
       <div className="menu-sep" />
       {!!machines?.length && (
         <button className="menu-item" onClick={onRemote}>
@@ -2013,7 +2205,7 @@ function NodeMenu(p: {
       )}
       {!data.remote ? (
         <button className="menu-item" onClick={p.onNewAccess}>
-          <Cable size={16} /> Telnet / SSH ou site web…
+          <Cable size={16} /> Telnet / SSH, site web ou bureau à distance…
         </button>
       ) : (
         data.remote.target.kind === "ssh" && (
@@ -2033,26 +2225,33 @@ function NodeMenu(p: {
  * "Add" dialog of a node: Telnet / SSH or web view. Both forms stay mounted side by side and the
  * tabs slide between them (what was typed is kept), the height following the visible one.
  */
+/** A key typed in a remote desktop window (RDP / VNC) goes to the remote machine, not to the board. */
+const inRemoteDesktop = (e: Event) => e.target instanceof Element && !!e.target.closest(".vnc-win");
+
+type AccessKind = "remote" | "web" | "vnc";
+const ACCESS_KINDS: AccessKind[] = ["remote", "web", "vnc"];
+
 function AccessDialog({
   kind,
   onKind,
   onClose,
   children,
 }: {
-  kind: "remote" | "web";
-  onKind: (k: "remote" | "web") => void;
+  kind: AccessKind;
+  onKind: (k: AccessKind) => void;
   onClose: () => void;
-  children: [React.ReactNode, React.ReactNode];
+  children: [React.ReactNode, React.ReactNode, React.ReactNode];
 }) {
-  const panels = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
-  const active = kind === "remote" ? 0 : 1;
+  const panels = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
+  const active = ACCESS_KINDS.indexOf(kind);
+  const n = ACCESS_KINDS.length;
   const [height, setHeight] = useState<number | undefined>(undefined);
   useEffect(() => {
     const el = panels[active].current;
     if (!el) return;
     const ro = new ResizeObserver(() => setHeight(el.offsetHeight));
     ro.observe(el);
-    // The hidden panel must not be reachable with Tab.
+    // The hidden panels must not be reachable with Tab.
     panels.forEach((p, i) => p.current?.toggleAttribute("inert", i !== active));
     return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2066,11 +2265,14 @@ function AccessDialog({
         <button type="button" role="tab" aria-selected={kind === "web"} onClick={() => onKind("web")}>
           <Globe size={15} /> Site web
         </button>
+        <button type="button" role="tab" aria-selected={kind === "vnc"} onClick={() => onKind("vnc")}>
+          <MonitorUp size={15} /> Bureau à distance
+        </button>
       </div>
       <div className="access-slider" style={{ height }}>
-        <div className="access-track" style={{ transform: `translateX(${active * -50}%)` }}>
+        <div className="access-track" style={{ width: `${n * 100}%`, transform: `translateX(${(active * -100) / n}%)` }}>
           {children.map((c, i) => (
-            <div key={i} ref={panels[i]} className="access-panel" role="tabpanel" aria-hidden={i !== active}>
+            <div key={i} ref={panels[i]} className="access-panel" style={{ flexBasis: `${100 / n}%` }} role="tabpanel" aria-hidden={i !== active}>
               {c}
             </div>
           ))}

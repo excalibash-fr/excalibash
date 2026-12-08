@@ -38,6 +38,9 @@ func main() {
 	// First thing: a process started by an update must be able to roll back whatever happens next.
 	activeTrial = startTrial()
 	rolledBack = rolledBackNote()
+	if exe, err := realExecutable(); err == nil {
+		cleanupStale(filepath.Dir(exe))
+	}
 
 	server := flag.String("server", os.Getenv("EXCALIBASH_SERVER"), "base URL of the Excalibash server (env EXCALIBASH_SERVER)")
 	token := flag.String("token", os.Getenv("EXCALIBASH_TOKEN"), "machine token (env EXCALIBASH_TOKEN)")
@@ -50,8 +53,16 @@ func main() {
 	insecure := flag.Bool("insecure", false, "skip TLS certificate verification")
 	pinFlag := flag.String("pin", os.Getenv("EXCALIBASH_PIN"), "accept only the server certificate with this public key, sha256//<base64> as curl --pinnedpubkey (env EXCALIBASH_PIN)")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	asService := flag.Bool("service", false, "Windows: run under the service manager, supervising the agent (used by the installer)")
 	flag.Parse()
 	configDir = filepath.Dir(*configPath)
+
+	if *asService {
+		if err := runAsService(withoutFlag(os.Args[1:], "service"), filepath.Join(configDir, "agent.log")); err != nil {
+			log.Fatalf("service : %v", err)
+		}
+		return
+	}
 
 	if *showVersion {
 		fmt.Println(version)
@@ -154,6 +165,19 @@ func main() {
 	}
 	run(ctx, cfg, mgr)
 	mgr.closeAll()
+}
+
+// withoutFlag drops a boolean flag (-name, --name, --name=…) from command-line arguments.
+func withoutFlag(args []string, name string) []string {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		bare := strings.TrimLeft(a, "-")
+		if strings.HasPrefix(a, "-") && (bare == name || strings.HasPrefix(bare, name+"=")) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // savedPin returns the pin to use with a saved pairing: an explicit --pin overrides the saved one.

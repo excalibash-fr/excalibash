@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -95,6 +96,13 @@ type savedConfig struct {
 }
 
 func defaultConfigPath() string {
+	if runtime.GOOS == "windows" {
+		dir, err := os.UserConfigDir() // %AppData%
+		if err != nil {
+			dir = os.TempDir()
+		}
+		return filepath.Join(dir, "Excalibash", "agent.json")
+	}
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" {
 		home, _ := os.UserHomeDir()

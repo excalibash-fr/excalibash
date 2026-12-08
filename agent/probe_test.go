@@ -248,3 +248,27 @@ func TestIfaceAnswerAndCaps(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsReply(t *testing.T) {
+	cases := []struct {
+		name, out, ip string
+		ok            bool
+		ms            float64
+	}{
+		{"english", "Pinging 10.0.0.1 with 32 bytes of data:\r\nReply from 10.0.0.1: bytes=32 time=3ms TTL=64\r\n\r\nPing statistics for 10.0.0.1:\r\n    Packets: Sent = 1, Received = 1, Lost = 0 (0% loss),\r\nApproximate round trip times in milli-seconds:\r\n    Minimum = 3ms, Maximum = 3ms, Average = 3ms\r\n", "10.0.0.1", true, 3},
+		{"french", "Réponse de 10.0.0.1 : octets=32 temps<1ms TTL=128\r\n", "10.0.0.1", true, 1},
+		{"german", "Antwort von 192.168.1.5: Bytes=32 Zeit=12ms TTL=57\r\n", "192.168.1.5", true, 12},
+		{"spanish", "Respuesta desde 10.1.1.1: bytes=32 tiempo=5ms TTL=60\r\n", "10.1.1.1", true, 5},
+		{"japanese", "10.0.0.9 からの応答: バイト数 =32 時間 <1ms TTL=128\r\n", "10.0.0.9", true, 1},
+		{"ipv6", "Reply from ::1: time<1ms \r\n", "::1", true, 1},
+		{"router unreachable", "Reply from 10.0.0.254: Destination host unreachable.\r\n\r\nPing statistics for 10.0.0.1:\r\n    Packets: Sent = 1, Received = 1, Lost = 0 (0% loss),\r\n", "10.0.0.1", false, 0},
+		{"router unreachable, german", "Antwort von 10.0.0.254: Zielhost nicht erreichbar.\r\n\r\nPing-Statistik für 10.0.0.1:\r\n    Pakete: Gesendet = 1, Empfangen = 1, Verloren = 0\r\n    Minimum = 0ms, Maximum = 0ms, Mittelwert = 0ms\r\n", "10.0.0.1", false, 0},
+		{"timeout", "Request timed out.\r\n", "10.0.0.1", false, 0},
+	}
+	for _, c := range cases {
+		ms, ok := windowsReply([]byte(c.out), c.ip)
+		if ok != c.ok || (ok && ms != c.ms) {
+			t.Errorf("%s: got (%v, %v), want (%v, %v)", c.name, ms, ok, c.ms, c.ok)
+		}
+	}
+}

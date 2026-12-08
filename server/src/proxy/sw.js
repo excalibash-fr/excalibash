@@ -114,13 +114,15 @@ const tunnelOfClient = (client) => (client && client.url ? prefixed(new URL(clie
 // very tunnel may set its key: a site in another tunnel can't swap it for one of its own.
 self.addEventListener("message", (e) => {
   const m = e.data;
-  if (!m || m.type !== "key" || !ID.test(m.tunnelId) || typeof m.key !== "string" || typeof m.target !== "string") return;
+  // A non-extractable CryptoKey (a raw string from an older Excalibash tab is still imported).
+  const isKey = typeof m?.key === "string" || (typeof CryptoKey !== "undefined" && m?.key instanceof CryptoKey && !m.key.extractable);
+  if (!m || m.type !== "key" || !ID.test(m.tunnelId) || !isKey || typeof m.target !== "string") return;
   if (tunnelOfClient(e.source) !== m.tunnelId) return;
   e.waitUntil(
     (async () => {
       let key;
       try {
-        key = await importTunnelKey(m.key);
+        key = typeof m.key === "string" ? await importTunnelKey(m.key) : m.key;
         new URL(m.target);
       } catch {
         return;

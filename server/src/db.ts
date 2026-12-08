@@ -176,6 +176,10 @@ if (!(db.prepare("PRAGMA table_info(machines)").all() as { name: string }[]).som
 if (!(db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).some((c) => c.name === "enc_library")) {
   db.exec("ALTER TABLE users ADD COLUMN enc_library TEXT");
 }
+// Folders of the machine list (their names, which machine goes where), encrypted under the vault key.
+if (!(db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).some((c) => c.name === "enc_machine_folders")) {
+  db.exec("ALTER TABLE users ADD COLUMN enc_machine_folders TEXT");
+}
 
 /** Adds a column to an existing table if it is missing (lightweight migrations). */
 function addColumn(table: string, column: string, ddl: string, backfill?: string) {

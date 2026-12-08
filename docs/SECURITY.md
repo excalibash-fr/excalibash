@@ -149,6 +149,11 @@ Chaque dossier et chaque tableau a sa propre clé `K` et un `id` généré par l
   - Les terminaux qui tournent sur les machines du propriétaire reçoivent une nouvelle clé (`rekey`).
   - Les autres terminaux du sous-arbre sont fermés : le propriétaire ne peut pas authentifier la
     clé d'une machine qui ne lui appartient pas.
+  - Ce qui ne se déchiffre pas avec les anciennes clés (élément, fichier, aperçu, nom, wrap, partie
+    de document) est **écarté et compté**, jamais bloquant : un éditeur ne peut pas empêcher son
+    propre retrait en déposant une donnée volontairement illisible (le serveur ne peut pas vérifier
+    ce qu'il stocke). Un élément dont le wrap ne s'ouvre pas repart vide sous sa nouvelle clé, avec un
+    nom de remplacement ; son contenu était déjà illisible pour tout le monde.
 - Épinglage (TOFU) : la clé publique de chaque destinataire est épinglée dans le coffre de
   l'utilisateur (`box(vaultKey, …)`), **par id de compte et par email**. On détecte ainsi un compte
   supprimé puis recréé avec la même adresse.
@@ -166,7 +171,8 @@ Chaque dossier et chaque tableau a sa propre clé `K` et un `id` généré par l
 - **Donner un élément** (`POST /items/:id/transfer`) : le propriétaire d'un élément à sa racine peut
   le donner à quelqu'un qui y a déjà un accès direct. `owner_id` change pour tout le sous-arbre, le
   destinataire devient `owner` (sa grant, scellée pour lui, reste valable) et l'ancien propriétaire
-  `editor`. Aucune clé ne change : l'ancien propriétaire garde donc ce qu'il a déjà pu lire, comme
+  `editor`, partout dans le sous-arbre. Une grant `owner` ne vaut d'ailleurs « propriétaire » que pour
+  le vrai propriétaire de l'élément (`owner_id`) : une grant restée en place ne compte que comme `editor`. Aucune clé ne change : l'ancien propriétaire garde donc ce qu'il a déjà pu lire, comme
   un membre dont l'accès serait retiré sans rotation ; le nouveau propriétaire peut faire pivoter
   les clés (en retirant l'ancien) s'il le veut. Les terminaux et tunnels restent liés aux machines
   de leurs propriétaires.
@@ -302,7 +308,10 @@ Un document partagé est un document Yjs (CRDT) identifié par un `docId` de 128
 ## Machines et terminaux
 
 - Ajout d'une machine : **le navigateur** génère la clé privée X25519 de l'agent (32 octets). Elle
-  n'apparaît que dans la commande d'installation affichée à l'utilisateur.
+  n'apparaît que dans la commande d'installation affichée à l'utilisateur. Cette commande la passe, avec
+  le jeton, par l'**environnement** du script (`EXCALIBASH_TOKEN=… EXCALIBASH_KEY=… sh`), jamais en
+  argument : les arguments d'un processus sont lisibles par tous les utilisateurs de la machine (`ps`),
+  son environnement seulement par le sien.
   - Clé d'autorisation : `machineAuth = HKDF(priv, "excalibash/machine-auth")`. Seuls le propriétaire,
     l'agent et les personnes avec qui il partage la machine la connaissent (voir « Partage de machines »).
   - Le serveur ne reçoit que des chiffrés du coffre, qu'il ne peut pas forger : la clé publique
@@ -529,7 +538,9 @@ Ouvrir un shell, un tunnel ou une sonde exige `machineAuth` : partager une machi
   lecteurs, mais ils ont la clé du tableau : comme pour la lecture seule, c'est une restriction du serveur, pas une
   garantie cryptographique.
 - **Retrait** : retirer une personne, retirer un lien, désactiver l'option, changer un rôle, mettre le tableau à la
-  corbeille, le donner ou renouveler ses clés ferme les shells et les sites ouverts par ceux qui perdent l'accès. Une rotation des clés d'un tableau supprime ses liens (ils étaient chiffrés sous l'ancienne
+  corbeille, le déplacer, le donner ou renouveler ses clés ferme les shells et les sites ouverts par ceux qui perdent l'accès,
+  ou qui ne peuvent plus modifier le tableau : y compris ceux du propriétaire de la machine, pour que les éditeurs
+  restants ne gardent pas un shell sur sa machine qu'il ne pourrait plus fermer. Une rotation des clés d'un tableau supprime ses liens (ils étaient chiffrés sous l'ancienne
   clé) ; ses terminaux sont rafraîchis par quiconque détient `machineAuth` en propre (propriétaire ou partage direct).
 - Le serveur voit qui a accès à quelle machine et à quels tableaux elle est liée. Il ne voit ni la clé, ni le nom donné
   à la machine dans Excalibash (chiffré). Il voit en revanche ce que l'agent annonce en clair : le nom d'hôte du système,
@@ -787,8 +798,10 @@ cookie ne transportent aucun contenu, seulement « ce compte peut joindre ce tun
 - **Suppression d'un compte par un admin** : elle ne déclenche pas de rotation sur les dossiers que
   ce compte partageait.
 - **Sites tunnelisés sur une même origine** : tous les tunnels d'un navigateur partagent l'origine
-  proxy, où le Service Worker garde leurs clés. Elles y sont des `CryptoKey` non extractibles : un
-  site ne peut pas les copier pour s'en servir ailleurs. Le Service Worker refuse aussi qu'une page
+  proxy, où le Service Worker garde leurs clés. Elles y sont des `CryptoKey` non extractibles, et
+  Excalibash les transmet déjà sous cette forme à la page de démarrage du tunnel (jamais leurs octets) :
+  un site qui se glisse dans la page d'un autre tunnel peut s'en servir dans ce navigateur, mais pas
+  les copier pour s'en servir ailleurs. Le Service Worker refuse aussi qu'une page
   d'un tunnel appelle un autre tunnel, ou change sa clé. Reste qu'un site piégé, ouvert dans un tunnel
   (par exemple depuis un tableau partagé par quelqu'un d'autre), partage l'IndexedDB et peut intégrer
   une page d'un autre tunnel ouvert dans ce navigateur, puis lire son contenu (même origine). Parade :

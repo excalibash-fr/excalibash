@@ -5,7 +5,8 @@ import { rateLimit, requireUser, sha256 } from "../auth.ts";
 import { getMachine } from "../access.ts";
 import { assertNotLocked, failed } from "../lockout.ts";
 import { HttpError, blob, publicUrl } from "../http.ts";
-import { pinFor } from "../tls.ts";
+import { certHashFor, pinFor } from "../tls.ts";
+import { windowsCommand } from "../installWindows.ts";
 import { pinPreamble } from "../install.ts";
 
 // Pairing a machine with a short code typed on it (no copy-paste). The agent registers the
@@ -64,7 +65,12 @@ pairingOwnerApi.post("/", (req, res) => {
   pairings.set(code, p);
   const pin = pinFor(req);
   const curl = pin ? `curl -k --pinnedpubkey '${pin}' -fsSL` : "curl -fsSL";
-  res.json({ code: display(code), expiresAt: p.expires, command: `${curl} ${publicUrl(req)}/p/${code} | sh` });
+  res.json({
+    code: display(code),
+    expiresAt: p.expires,
+    command: `${curl} ${publicUrl(req)}/p/${code} | sh`,
+    windowsCommand: windowsCommand(`${publicUrl(req)}/p/${code}.ps1`, certHashFor(req)),
+  });
 });
 
 pairingOwnerApi.get("/:code", (req, res) => {

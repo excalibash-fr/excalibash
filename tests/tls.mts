@@ -127,6 +127,8 @@ try {
   ok(install.includes(`PIN='${tls.pin}'`) && install.includes('--pinnedpubkey "$PIN"') && install.includes('--pin "$PIN"'), "install.sh épinglé (curl et agent)");
   const pair = (await get(`${base}/p/ABC234`, { ca: pem })).body;
   ok(pair.includes(`PIN='${tls.pin}'`) && pair.includes('--pinnedpubkey "$PIN"') && pair.includes('--pin "$PIN"') && !pair.includes("wget"), "/p/<code> épinglé, sans wget");
+  const pairWin = (await get(`${base}/p/ABC234.ps1`, { ca: pem })).body;
+  ok(pairWin.includes(`$Pin = '${tls.pin}'`) && pairWin.includes("--pin $Pin") && pairWin.includes("--pair $Code"), "/p/<code>.ps1 épinglé (agent Windows)");
 
   const boot = (await get(`https://127.0.0.1:${PROXY_PORT}/eb-proxy/boot.js`, { ca: pem })).body;
   ok(boot.includes(`"https://127.0.0.1:${PORT}/certificate.pem"`), "page de tunnel : lien vers le certificat");

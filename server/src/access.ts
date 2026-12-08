@@ -47,13 +47,20 @@ const ANCESTORS = `
     SELECT i.id, i.parent_id, i.deleted_at, anc.depth + 1 FROM items i JOIN anc ON i.id = anc.parent_id WHERE anc.depth < 128
   )`;
 
-/** Effective role of a user on an item: the strongest grant on the item or any ancestor. */
+/**
+ * Effective role of a user on an item: the strongest grant on the item or any ancestor. An "owner"
+ * grant only counts as owner for the item's actual owner (a stale one left by a move or a transfer
+ * is an editor's).
+ */
 export function roleOn(userId: string, itemId: string): Role | undefined {
   const rows = db
-    .prepare(`${ANCESTORS} SELECT g.role FROM anc JOIN grants g ON g.item_id = anc.id AND g.user_id = ?`)
-    .all(itemId, userId) as { role: Role }[];
+    .prepare(`${ANCESTORS} SELECT g.role, it.owner_id FROM anc JOIN grants g ON g.item_id = anc.id AND g.user_id = ? JOIN items it ON it.id = anc.id`)
+    .all(itemId, userId) as { role: Role; owner_id: string }[];
   let best: Role | undefined;
-  for (const r of rows) if (!best || RANK[r.role] > RANK[best]) best = r.role;
+  for (const r of rows) {
+    const role: Role = r.role === "owner" && r.owner_id !== userId ? "editor" : r.role;
+    if (!best || RANK[role] > RANK[best]) best = role;
+  }
   return best;
 }
 

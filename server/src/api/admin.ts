@@ -57,7 +57,7 @@ adminApi.get("/", async (_req, res) => {
         (SELECT COALESCE(SUM(length(b.files)), 0) FROM boards b JOIN items i ON i.id = b.id WHERE i.owner_id = u.id) AS sImages,
         (SELECT COALESCE(SUM(length(b.preview)), 0) FROM boards b JOIN items i ON i.id = b.id WHERE i.owner_id = u.id) AS sPreviews,
         COALESCE(length(u.enc_library), 0) AS sLibrary,
-        COALESCE(length(u.enc_vault), 0) + length(u.enc_private_key) + length(u.recovery_enc_private_key) + length(u.public_key)
+        COALESCE(length(u.enc_vault), 0) + COALESCE(length(u.enc_machine_folders), 0) + length(u.enc_private_key) + length(u.recovery_enc_private_key) + length(u.public_key)
           + (SELECT COALESCE(SUM(length(i.enc_name) + COALESCE(length(i.key_wrap), 0)), 0) FROM items i WHERE i.owner_id = u.id)
           + (SELECT COALESCE(SUM(length(m.enc_name) + length(m.enc_pub) + COALESCE(length(m.enc_auth), 0)), 0) FROM machines m WHERE m.owner_id = u.id) AS sOther
        FROM users u ORDER BY u.created_at`,

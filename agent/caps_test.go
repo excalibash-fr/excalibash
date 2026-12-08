@@ -15,7 +15,7 @@ func TestHelloCaps(t *testing.T) {
 		}
 		seen[c] = true
 	}
-	for _, need := range []string{"files", "capture", "ifaces", "jupyter", "probe", "schema", "update"} {
+	for _, need := range []string{"files", "capture", "ifaces", "jupyter", "probe", "schema", "update", "vnc"} {
 		if !seen[need] {
 			t.Errorf("capability %q missing", need)
 		}

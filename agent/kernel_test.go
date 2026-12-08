@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -359,8 +358,8 @@ func TestJupyterKernelDiesWithBridge(t *testing.T) {
 	if bridge == 0 {
 		t.Fatal("bridge process not found")
 	}
-	if err := syscall.Kill(bridge, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
+	if p, err := os.FindProcess(bridge); err != nil || p.Kill() != nil {
+		t.Fatal("cannot kill the bridge")
 	}
 	tm.exit(t)
 	deadline := time.Now().Add(10 * time.Second)

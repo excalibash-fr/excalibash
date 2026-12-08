@@ -317,35 +317,55 @@ type RotationSnapshot = {
 
 /**
  * Revokes access and rotates every key below `rootId`: names, wraps, elements, files,
- * previews, grants and terminal keys are all re-encrypted under fresh keys. Resolves to the number
- * of shared-document parts that could not be read and were left out (see reencryptDoc).
+ * previews, grants and terminal keys are all re-encrypted under fresh keys.
+ *
+ * Anything that can't be read with the old keys (corrupted, or planted by an editor to block this
+ * revocation) is left out instead of stopping it: otherwise one bad element, file, name or key wrap
+ * would let a member keep their access for good. Resolves to the number of such parts.
  */
-export async function revokeAccess(ctx: Ctx, rootId: string, userId: string, onProgress?: (msg: string) => void): Promise<{ skippedDocParts: number }> {
+export async function revokeAccess(ctx: Ctx, rootId: string, userId: string, onProgress?: (msg: string) => void): Promise<{ skipped: number }> {
   for (let attempt = 0; attempt < 3; attempt++) {
     let skipped = 0;
+    /** Old ciphertext that doesn't decrypt: counted and left out (or replaced), never fatal. */
+    const readable = async <T,>(p: Promise<T>): Promise<T | undefined> => {
+      try {
+        return await p;
+      } catch {
+        skipped++;
+        return undefined;
+      }
+    };
     onProgress?.("Récupération du contenu chiffré…");
     const snap = await api.get<RotationSnapshot>(`/items/${rootId}/rotation`);
     const root = snap.items.find((i) => i.id === rootId)!;
 
-    // Old keys, re-derived from the snapshot itself (not from a possibly stale cache).
+    // Old keys, re-derived from the snapshot itself (not from a possibly stale cache). An item whose
+    // wrap doesn't open (nor, then, anything below it) has no old key: its content is unreadable to
+    // every member anyway, and it starts over empty under its new key.
     const oldKeys = new Map<string, SymKey>([[rootId, keyOf(ctx, rootId)]]);
     const children = new Map<string, typeof snap.items>();
     for (const i of snap.items) if (i.parentId) children.set(i.parentId, [...(children.get(i.parentId) ?? []), i]);
     const queue = [rootId];
     while (queue.length) {
       const pid = queue.shift()!;
+      const pk = oldKeys.get(pid);
       for (const c of children.get(pid) ?? []) {
-        if (!oldKeys.has(c.id)) oldKeys.set(c.id, await unwrapKey(oldKeys.get(pid)!, c.keyWrap!, AAD.wrap(c.id, pid)));
+        if (pk && !oldKeys.has(c.id)) {
+          const k = await readable(unwrapKey(pk, c.keyWrap!, AAD.wrap(c.id, pid)));
+          if (k) oldKeys.set(c.id, k);
+        }
         queue.push(c.id);
       }
     }
     const newKeys = new Map<string, SymKey>();
-    for (const id of oldKeys.keys()) newKeys.set(id, await newSymKey());
+    for (const i of snap.items) newKeys.set(i.id, await newSymKey());
+    const oldKeyOf = (id: string) => oldKeys.get(id);
 
     onProgress?.("Re-chiffrement des noms et des clés…");
     const items = await Promise.all(
       snap.items.map(async (i) => {
-        const name = await unboxText(oldKeys.get(i.id)!, i.encName, AAD.name(i.id));
+        const ok = oldKeyOf(i.id);
+        const name = (ok && (await readable(unboxText(ok, i.encName, AAD.name(i.id))))) || "Sans nom (illisible)";
         let keyWrap: string | null = null;
         if (i.id === rootId) {
           if (root.parentId) keyWrap = await wrapKey(keyOf(ctx, root.parentId), newKeys.get(i.id)!, AAD.wrap(i.id, root.parentId));
@@ -359,12 +379,21 @@ export async function revokeAccess(ctx: Ctx, rootId: string, userId: string, onP
     onProgress?.(`Re-chiffrement de ${snap.boards.length} tableau(x)…`);
     const boards = await Promise.all(
       snap.boards.map(async (b) => {
-        const ok = oldKeys.get(b.id)!;
         const nk = newKeys.get(b.id)!;
-        const elements = await Promise.all(b.elements.map(async (e) => encryptEntry(nk, b.id, await decryptEntry(ok, b.id, e))));
+        // No old key (its wrap didn't open): everything in it is unreadable, a throwaway key says so.
+        const ok = oldKeyOf(b.id) ?? (await newSymKey());
+        const elements: Entry[] = [];
+        for (const e of b.elements) {
+          const plain = await readable(decryptEntry(ok, b.id, e));
+          if (plain) elements.push(await encryptEntry(nk, b.id, plain));
+        }
         const files: Record<string, string> = {};
-        for (const [fid, c] of Object.entries(b.files)) files[fid] = await reencryptFile(ok, nk, b.id, fid, c);
-        const preview = b.preview ? await boxText(nk, await unboxText(ok, b.preview, AAD.preview(b.id)), AAD.preview(b.id)) : null;
+        for (const [fid, c] of Object.entries(b.files)) {
+          const r = await readable(reencryptFile(ok, nk, b.id, fid, c));
+          if (r !== undefined) files[fid] = r;
+        }
+        const svg = b.preview ? await readable(unboxText(ok, b.preview, AAD.preview(b.id))) : undefined;
+        const preview = svg !== undefined ? await boxText(nk, svg, AAD.preview(b.id)) : null;
         // Shared documents (code, notebooks) are merged and re-encrypted as one snapshot each, never dropped.
         // The server refuses the rotation if one of them was written since (409: we start over).
         const stored = await api.get<StoredDoc[]>(`/items/${b.id}/docs`);
@@ -382,8 +411,8 @@ export async function revokeAccess(ctx: Ctx, rootId: string, userId: string, onP
     );
 
     if (skipped) {
-      console.warn("[excalibash] rotation: parts of shared documents could not be read and were left out", skipped);
-      onProgress?.(`${skipped} fragment(s) de document illisible(s) ignoré(s)…`);
+      console.warn("[excalibash] rotation: unreadable parts were left out", skipped);
+      onProgress?.(`${skipped} élément(s) illisible(s) écarté(s)…`);
     }
     onProgress?.("Nouvelles clés pour les membres restants…");
     const grants = [];
@@ -404,7 +433,8 @@ export async function revokeAccess(ctx: Ctx, rootId: string, userId: string, onP
     for (const t of snap.terminals) {
       const m = machines.get(t.machineId);
       if (!m) continue;
-      const label = await unboxText(oldKeys.get(t.boardId)!, t.encLabel, AAD.termLabel(t.boardId, t.id)).catch(() => m.name);
+      const tk = oldKeyOf(t.boardId);
+      const label = (tk && (await unboxText(tk, t.encLabel, AAD.termLabel(t.boardId, t.id)).catch(() => null))) || m.name;
       const kt = await newSymKey();
       const nk = newKeys.get(t.boardId)!;
       terminals.push({
@@ -420,7 +450,8 @@ export async function revokeAccess(ctx: Ctx, rootId: string, userId: string, onP
     for (const w of snap.webs ?? []) {
       const m = machines.get(w.machineId);
       if (!m) continue;
-      const target = await unboxJson<{ url: string; insecure: boolean; machine: string }>(oldKeys.get(w.boardId)!, w.encLabel, AAD.webLabel(w.boardId, w.id)).catch(() => null);
+      const wk = oldKeyOf(w.boardId);
+      const target = wk ? await unboxJson<{ url: string; insecure: boolean; machine: string }>(wk, w.encLabel, AAD.webLabel(w.boardId, w.id)).catch(() => null) : null;
       if (!target) continue;
       const kw = await newSymKey();
       const nk = newKeys.get(w.boardId)!;
@@ -435,7 +466,7 @@ export async function revokeAccess(ctx: Ctx, rootId: string, userId: string, onP
     onProgress?.("Envoi…");
     try {
       await api.post(`/items/${rootId}/revoke`, { userId, snapshotAt: snap.snapshotAt, items, boards, grants, terminals, webs });
-      return { skippedDocParts: skipped };
+      return { skipped };
     } catch (e: any) {
       if (e?.status !== 409 || attempt === 2) throw e;
     }
