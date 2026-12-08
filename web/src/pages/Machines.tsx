@@ -42,6 +42,9 @@ export function Machines() {
   const latest = useLatestRelease();
   const [folders, setFolders] = useMachineFolders(user, keys);
   const [query, setQuery] = useState("");
+  // The search field only shows from 6 machines on: below, its text no longer filters anything.
+  const searchable = (machines?.length ?? 0) >= 6;
+  const activeQuery = searchable ? query : "";
   const mine = machines?.filter((m) => m.access === "owner") ?? null;
   const sharedWithMe = machines?.filter((m) => m.access === "shared") ?? [];
 
@@ -133,7 +136,7 @@ export function Machines() {
         Dans tous les cas, le serveur relaie le trafic des terminaux sans pouvoir le lire.
       </p>
 
-      {(machines?.length ?? 0) >= 6 && (
+      {searchable && (
         <label className="machine-search">
           <Search size={16} />
           <input className="input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Rechercher une machine (nom, hôte, propriétaire)…" />
@@ -183,7 +186,7 @@ export function Machines() {
             folders={folders}
             setFolders={setFolders}
             all={machines ?? []}
-            query={query}
+            query={activeQuery}
             keepEmpty
             row={(m, move) => (
             <div className="row">
@@ -235,7 +238,7 @@ export function Machines() {
             folders={folders}
             setFolders={setFolders}
             all={machines ?? []}
-            query={query}
+            query={activeQuery}
             keepEmpty={false}
             row={(m, move) => (
             <div className="row">

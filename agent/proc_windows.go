@@ -15,30 +15,31 @@ type procGroup struct {
 	job windows.Handle
 }
 
-// prepareGroup hides the console window a child would otherwise open. Call before Start.
+// prepareGroup hides the console window a child would otherwise open, and starts it suspended:
+// newGroup lets it run once it is in its job, so nothing it spawns can escape the job. Call before
+// Start, and always call newGroup after a successful Start.
 func prepareGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_SUSPENDED}
 }
 
-// newGroup puts a started command in a new kill-on-close job. Should that fail, kill still stops
-// the command itself.
+// newGroup puts a started (suspended) command in a new kill-on-close job, then resumes it. Should
+// the job fail, the command still runs and kill still stops the command itself.
 func newGroup(cmd *exec.Cmd) *procGroup {
 	g := &procGroup{cmd: cmd}
-	job, err := newKillJob()
-	if err != nil {
-		return g
+	if job, err := newKillJob(); err == nil {
+		if h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid)); err == nil {
+			if windows.AssignProcessToJobObject(job, h) == nil {
+				g.job = job
+			}
+			windows.CloseHandle(h)
+		}
+		if g.job == 0 {
+			windows.CloseHandle(job)
+		}
 	}
-	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
-	if err != nil {
-		windows.CloseHandle(job)
-		return g
+	if err := resumeProcess(cmd.Process.Pid); err != nil {
+		g.kill() // a process that never runs would hang its session
 	}
-	defer windows.CloseHandle(h)
-	if windows.AssignProcessToJobObject(job, h) != nil {
-		windows.CloseHandle(job)
-		return g
-	}
-	g.job = job
 	return g
 }
 

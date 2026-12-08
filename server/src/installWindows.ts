@@ -63,7 +63,9 @@ if ($LASTEXITCODE -ne 0) { throw "Appairage échoué." }
 
 $BinPath = '"' + $Bin + '" --service --config "' + $Config + '"'
 if ($Existing) {
-  sc.exe config $Service binPath= $BinPath start= auto | Out-Null
+  # Through CIM, not sc.exe: Windows PowerShell 5.1 mangles quotes inside a native argument.
+  $Changed = Get-CimInstance Win32_Service -Filter "Name='$Service'" | Invoke-CimMethod -MethodName Change -Arguments @{ PathName = $BinPath; StartMode = 'Automatic' }
+  if ($Changed.ReturnValue -ne 0) { throw "Mise à jour du service impossible (code $($Changed.ReturnValue))." }
 } else {
   New-Service -Name $Service -BinaryPathName $BinPath -DisplayName 'Excalibash agent' -Description "Relie cette machine à Excalibash ($Server)." -StartupType Automatic | Out-Null
 }

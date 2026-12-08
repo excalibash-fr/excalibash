@@ -651,6 +651,7 @@ function Editor({ node }: { node: Node }) {
     if (!editor) return;
     const onKey = async (e: KeyboardEvent) => {
       if (!e.altKey || e.code !== "KeyT" || e.ctrlKey || e.metaKey) return;
+      if (inRemoteDesktop(e)) return; // the key belongs to the remote machine
       e.preventDefault();
       e.stopPropagation();
       const last = readStorage(LAST_MACHINE);
@@ -675,7 +676,7 @@ function Editor({ node }: { node: Node }) {
   useEffect(() => {
     if (!editor) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.altKey || e.code !== "KeyR" || e.ctrlKey || e.metaKey || !selTermRef.current) return;
+      if (!e.altKey || e.code !== "KeyR" || e.ctrlKey || e.metaKey || !selTermRef.current || inRemoteDesktop(e)) return;
       e.preventDefault();
       e.stopPropagation();
       reduce(selTermRef.current.id);
@@ -2224,6 +2225,9 @@ function NodeMenu(p: {
  * "Add" dialog of a node: Telnet / SSH or web view. Both forms stay mounted side by side and the
  * tabs slide between them (what was typed is kept), the height following the visible one.
  */
+/** A key typed in a remote desktop window (RDP / VNC) goes to the remote machine, not to the board. */
+const inRemoteDesktop = (e: Event) => e.target instanceof Element && !!e.target.closest(".vnc-win");
+
 type AccessKind = "remote" | "web" | "vnc";
 const ACCESS_KINDS: AccessKind[] = ["remote", "web", "vnc"];
 
@@ -2278,6 +2282,7 @@ function AccessDialog({
   );
 }
 
+/** Target of a new web view: a service reachable from the chosen machine (itself or its LAN). */
 function WebForm({
   defaultMachineId,
   onClose,

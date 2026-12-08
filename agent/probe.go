@@ -124,9 +124,28 @@ func probeAll(targets []string, pinger func(netip.Addr) probeResult) map[string]
 	return results
 }
 
-// pingTime reads the round trip of a reply: "time=1.2 ms" (Unix), "time<1ms" or, on a French
-// Windows, "temps=3 ms".
-var pingTime = regexp.MustCompile(`(?:time|temps)[=<]\s*([0-9.,]+)\s*ms`)
+// pingTime reads the round trip of a reply: "time=1.2 ms" (Unix).
+var pingTime = regexp.MustCompile(`time[=<]\s*([0-9.,]+)\s*ms`)
+
+// winReplyTime is the round trip in a Windows reply line, whatever the language: "time=3ms",
+// "temps<1ms", "Zeit=12ms", "tiempo=5ms", "時間 <1ms"…
+var winReplyTime = regexp.MustCompile(`[=<]\s*([0-9]+(?:[.,][0-9]+)?)\s*ms\b`)
+
+// windowsReply finds the echo reply of ip in Windows ping output. Windows also exits with success
+// on "Destination host unreachable" sent back by a router: that line names the router, not ip,
+// and has no time. Language-independent: the reply is the line with ip and a time in ms.
+func windowsReply(out []byte, ip string) (float64, bool) {
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.Contains(line, ip) {
+			continue
+		}
+		if m := winReplyTime.FindStringSubmatch(line); m != nil {
+			v, err := strconv.ParseFloat(strings.Replace(m[1], ",", ".", 1), 64)
+			return v, err == nil
+		}
+	}
+	return 0, false
+}
 
 // pingArgs is the system ping command for one echo request with a short timeout.
 func pingArgs(addr netip.Addr) (string, []string) {
@@ -164,15 +183,16 @@ func ping(addr netip.Addr) probeResult {
 	if err != nil {
 		return probeResult{}
 	}
-	m := pingTime.FindSubmatch(outb)
-	// Windows ping succeeds on "Destination host unreachable" sent back by a router: only a
-	// reply with a time counts.
-	if m == nil && runtime.GOOS == "windows" {
-		return probeResult{}
+	if runtime.GOOS == "windows" {
+		ms, ok := windowsReply(outb, addr.Unmap().String())
+		if !ok {
+			return probeResult{}
+		}
+		return probeResult{Up: true, Ms: ms}
 	}
 	r := probeResult{Up: true, Ms: float64(time.Since(start).Microseconds()) / 1000}
-	if m != nil {
-		if v, err := strconv.ParseFloat(strings.Replace(string(m[1]), ",", ".", 1), 64); err == nil {
+	if m := pingTime.FindSubmatch(outb); m != nil {
+		if v, err := strconv.ParseFloat(string(m[1]), 64); err == nil {
 			r.Ms = v
 		}
 	}

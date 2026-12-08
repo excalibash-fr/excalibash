@@ -96,8 +96,7 @@ func (s *supervisor) runOnce(stop <-chan struct{}) {
 	defer windows.CloseHandle(job) // kills whatever is left
 	cmd := exec.Command(s.exe, s.args...)
 	cmd.Stdout, cmd.Stderr = out, out
-	prepareGroup(cmd)
-	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
+	prepareGroup(cmd) // suspended until it is in the job
 	if err := cmd.Start(); err != nil {
 		logf("démarrage de l'agent impossible : %v", err)
 		return
