@@ -66,7 +66,9 @@ const enc = (s: string) => new TextEncoder().encode(s);
   const ch2 = new TermChannel(f.port, "t2", () => local++);
   ch2.onclose = (e) => (closed = e);
   ch2.close();
+  ok(closed === null && ch2.readyState === 3, "close() n'appelle onclose qu'après coup, comme un vrai WebSocket (minuteur de noVNC)");
   ch2.close();
+  await tick();
   ok(closed?.code === 1000 && local === 1 && f.unsubscribed && ch2.readyState === 3, "fermeture locale : désabonné, session arrêtée une seule fois");
   ch2.send(enc("x"));
   ok(f.sent.length === 4, "plus d'envoi après la fermeture");
@@ -75,6 +77,7 @@ const enc = (s: string) => new TextEncoder().encode(s);
   let reason = "";
   ch3.onclose = (e) => (reason = e.reason);
   ch3.remoteClosed("fin");
+  await tick();
   ok(reason === "fin" && ch3.readyState === 3, "fin de la session côté agent signalée à noVNC");
 }
 
