@@ -434,14 +434,17 @@ authApi.post("/password", async (req, res) => {
   res.json({ ok: true });
 });
 
-/** Whether `a` and `b` already share an item (either way): a hidden account stays findable by its collaborators. */
-function shareSomething(a: string, b: string): boolean {
-  return !!db.prepare("SELECT 1 FROM grants g1 JOIN grants g2 ON g2.item_id = g1.item_id WHERE g1.user_id = ? AND g2.user_id = ? LIMIT 1").get(a, b);
+/**
+ * Whether `owner` owns an item shared with `b`: the owner chose who to share with, so they may know (and look up by
+ * email) a hidden account. Mere co-members don't learn each other's addresses (same rule as GET /items/:id/grants).
+ */
+function sharedBy(owner: string, b: string): boolean {
+  return !!db.prepare("SELECT 1 FROM items i JOIN grants g ON g.item_id = i.id WHERE i.owner_id = ? AND g.user_id = ? LIMIT 1").get(owner, b);
 }
 
 /**
- * Public key lookup for sharing. With an "@": exact email, found only if the owner allows it (or we already share
- * something). Otherwise: name search (exact or prefix) among accounts findable by name. Misses all look alike, and an
+ * Public key lookup for sharing. With an "@": exact email, found only if the owner allows it (or we already shared
+ * something with them). Otherwise: name search (exact or prefix) among accounts findable by name (or co-members). Misses all look alike, and an
  * email is only returned to people allowed to know it.
  */
 authApi.get("/lookup", (req, res) => {
@@ -453,13 +456,13 @@ authApi.get("/lookup", (req, res) => {
     name: r.name,
     publicKey: r.public_key,
     color: r.color,
-    ...(r.id === me || r.findable_email || shareSomething(me, r.id) ? { email: r.email } : {}),
+    ...(r.id === me || r.findable_email || sharedBy(me, r.id) ? { email: r.email } : {}),
   });
   if (q.includes("@")) {
     const row = findUserByEmail(q);
     // An unverified account may use someone else's address; a suspended one can't receive anything.
     const usable = row && (row.id === me || (flags(row.id).email_verified && !flags(row.id).suspended));
-    if (!row || !usable || (row.id !== me && !row.findable_email && !shareSomething(me, row.id))) throw new HttpError(404, "Aucun compte trouvé");
+    if (!row || !usable || (row.id !== me && !row.findable_email && !sharedBy(me, row.id))) throw new HttpError(404, "Aucun compte trouvé");
     res.json({ users: [out(row)] });
     return;
   }

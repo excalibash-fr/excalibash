@@ -1281,6 +1281,21 @@ if (process.env.UPDATE_V1_BIN && process.env.UPDATE_SIGN && process.env.UPDATE_K
   );
   await as(alice, () => lib.shareItem(ctxOf(alice, nL), F2, { id: bob.user.id, email: "bob@test.local", publicKey: bob.user.publicKey }, "editor"));
   await as(alice, () => lib.shareItem(ctxOf(alice, nL), F2, { id: carol.user.id, email: "carol@test.local", publicKey: carol.user.publicKey }, "viewer"));
+  // Members' emails: only the owner (who chose them) sees them; a co-member gets names and keys, never addresses.
+  {
+    const mailOf = (r: any, id: string) => r.body.grants.find((g: any) => g.userId === id)?.email;
+    const asOwner = await as(alice, () => api("GET", `/items/${F2}/grants`));
+    ok(mailOf(asOwner, bob.user.id) === "bob@test.local" && mailOf(asOwner, carol.user.id) === "carol@test.local", "partage : le propriétaire voit l'email des membres");
+    const asViewer = await as(carol, () => api("GET", `/items/${F2}/grants`));
+    ok(asViewer.status === 200 && mailOf(asViewer, bob.user.id) == null && mailOf(asViewer, carol.user.id) === "carol@test.local", "partage : un lecteur ne voit que son propre email");
+    ok(!JSON.stringify(asViewer.body).includes("bob@test.local") && !JSON.stringify(asViewer.body).includes("alice@test.local"), "partage : aucun autre email dans la réponse du lecteur");
+    const byName = await as(carol, () => api("GET", "/auth/lookup?q=bob"));
+    ok(byName.body.users?.[0]?.id === bob.user.id && !("email" in byName.body.users[0]), "lookup : un co-membre trouve Bob par nom, sans son email");
+    const byMail = await as(carol, () => api("GET", "/auth/lookup?q=bob@test.local"));
+    const none = await as(carol, () => api("GET", "/auth/lookup?q=personne@test.local"));
+    ok(byMail.status === 404 && JSON.stringify(byMail.body) === JSON.stringify(none.body), "lookup : un co-membre ne peut pas confirmer l'email caché de Bob");
+    ok((await as(alice, () => api("GET", "/auth/lookup?q=carol"))).body.users?.[0]?.email === "carol@test.local", "lookup : le propriétaire garde l'email de ses invités");
+  }
   const board = (n: Map<string, lib.Node>) => ({ id: P, key: n.get(P)!.key!, epoch: n.get(P)!.epoch, name: n.get(P)!.name });
 
   const url1 = await as(alice, () => pl.createPublicLink(board(nL), "Pour le jury", 7));

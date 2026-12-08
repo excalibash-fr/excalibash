@@ -331,8 +331,13 @@ itemsApi.get("/items/:id/grants", (req, res) => {
       `SELECT g.user_id AS userId, g.role, u.name, u.email, u.public_key AS publicKey, u.color
        FROM grants g JOIN users u ON u.id = g.user_id WHERE g.item_id = ? ORDER BY g.created_at`,
     )
-    .all(item.id);
-  res.json({ ownerId: item.owner_id, grants });
+    .all(item.id) as { userId: string; email: string | null }[];
+  // Only the owner (who chose who to share with) sees co-members' emails; everyone else
+  // gets their own email at most. Avoids leaking addresses to any viewer and keeps the
+  // findable_email privacy choice meaningful. The sharing UI is owner-only anyway.
+  const isOwner = item.owner_id === req.user!.id;
+  const safe = grants.map((g) => (isOwner || g.userId === req.user!.id ? g : { ...g, email: null }));
+  res.json({ ownerId: item.owner_id, grants: safe });
 });
 
 itemsApi.put("/items/:id/grants/:userId", (req, res) => {
