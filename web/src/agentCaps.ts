@@ -3,7 +3,7 @@
 // nothing predates the list: it is treated as old for every feature below.
 
 /** Every capability the current agent has: a machine lacking one of them can be updated. */
-export const KNOWN_CAPS = ["files", "capture", "ifaces", "jupyter", "probe", "schema", "update", "vnc"] as const;
+export const KNOWN_CAPS = ["files", "capture", "ifaces", "jupyter", "probe", "schema", "update", "vnc", "rdp"] as const;
 export type Cap = (typeof KNOWN_CAPS)[number];
 
 /** The features of the web app that need the agent to know something, and what that is. */
@@ -16,6 +16,7 @@ export const FEATURES = {
   kernel: { label: "les noyaux Jupyter", needs: ["jupyter"] },
   schema: { label: "la vérification du schéma", needs: ["probe", "schema"] },
   vnc: { label: "le bureau à distance (VNC)", needs: ["vnc"] },
+  rdp: { label: "le bureau à distance (RDP)", needs: ["rdp"] },
 } as const satisfies Record<string, { label: string; needs: readonly Cap[] }>;
 export type Feature = keyof typeof FEATURES;
 

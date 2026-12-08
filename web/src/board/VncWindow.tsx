@@ -162,37 +162,53 @@ export function VncWindow({ session, machine, target, onClose }: { session: Boar
   );
 }
 
-/** The "Bureau à distance" panel of the add dialog: a VNC server reachable from one of the user's machines. */
-export function VncForm({
+export type DesktopProto = "rdp" | "vnc";
+const DESKTOP_PORT: Record<DesktopProto, string> = { rdp: "3389", vnc: "5900" };
+
+/** The "Bureau à distance" panel of the add dialog: an RDP or VNC server reachable from one of the user's machines. */
+export function DesktopForm({
   defaultMachineId,
   defaultHost,
   onCreate,
 }: {
   defaultMachineId: string | null;
   defaultHost?: string;
-  onCreate: (m: Machine, target: VncTarget) => void;
+  onCreate: (m: Machine, proto: DesktopProto, target: VncTarget) => void;
 }) {
   const choice = useMachineChoice(defaultMachineId);
+  const [proto, setProto] = useState<DesktopProto>("rdp");
   const [host, setHost] = useState(defaultHost || "127.0.0.1");
-  const [port, setPort] = useState("5900");
+  const [port, setPort] = useState(DESKTOP_PORT.rdp);
   const cleanHost = stripBrackets(host.trim());
   const portNum = Number(port);
   const machine = choice.machine;
   const valid = !!machine && HOST_RE.test(cleanHost) && Number.isInteger(portNum) && portNum > 0 && portNum < 65536;
+  const pick = (p: DesktopProto) => {
+    // The port follows the protocol unless it was changed by hand.
+    if (port === DESKTOP_PORT[proto]) setPort(DESKTOP_PORT[p]);
+    setProto(p);
+  };
   return (
     <>
-      <h2 className="display">Bureau à distance (VNC)</h2>
+      <h2 className="display">Bureau à distance</h2>
       <p>
-        Le serveur VNC est joint <b>depuis la machine</b> (elle-même ou un poste de son réseau). L'image, le clavier et le mot de passe sont chiffrés de bout en
+        Le serveur est joint <b>depuis la machine</b> (elle-même ou un poste de son réseau). L'image, le clavier et le mot de passe sont chiffrés de bout en
         bout entre ton navigateur et l'agent. La fenêtre n'est qu'à toi : elle s'ouvre dans cet onglet et se ferme avec lui.
       </p>
       <form
         style={{ display: "grid", gap: 12 }}
         onSubmit={(e) => {
           e.preventDefault();
-          if (valid) onCreate(machine!, { host: cleanHost, port: portNum });
+          if (valid) onCreate(machine!, proto, { host: cleanHost, port: portNum });
         }}
       >
+        <div role="radiogroup" aria-label="Protocole" style={{ display: "flex", gap: 8 }}>
+          {(["rdp", "vnc"] as const).map((p) => (
+            <button key={p} type="button" role="radio" aria-checked={proto === p} className={`btn btn-sm ${proto === p ? "btn-primary" : ""}`} onClick={() => pick(p)}>
+              {p === "rdp" ? "RDP (Windows)" : "VNC"}
+            </button>
+          ))}
+        </div>
         <MachineField label="Machine (une des tiennes)" choice={choice} />
         <div className="web-form" style={{ gridTemplateColumns: "1fr 110px" }}>
           <label className="field">
@@ -205,7 +221,9 @@ export function VncForm({
           </label>
         </div>
         <p className="sub" style={{ margin: 0 }}>
-          Sous Windows : TightVNC ou UltraVNC (port 5900). Sous Linux : x11vnc, TigerVNC ou le partage d'écran de GNOME. Écran 0 = port 5900, écran 1 = 5901…
+          {proto === "rdp"
+            ? "Windows Pro ou Server : Paramètres › Système › Bureau à distance (port 3389). Sous Linux : xrdp. Les identifiants sont demandés à la connexion."
+            : "Sous Windows : TightVNC ou UltraVNC (port 5900). Sous Linux : x11vnc, TigerVNC ou le partage d'écran de GNOME. Écran 0 = port 5900, écran 1 = 5901…"}
         </p>
         <div className="modal-actions">
           <button className="btn btn-primary" type="submit" disabled={!valid}>

@@ -95,6 +95,7 @@ func TestParseTarget(t *testing.T) {
 		`{"kind":"ssh","host":"fe80::1","user":"admin@corp","x":1}`:       {Kind: "ssh", Host: "fe80::1", Port: 22, User: "admin@corp", HostKeyCheck: "tofu"},
 		`{"kind":"raw","host":"ts.local","port":7001}`:                    {Kind: "raw", Host: "ts.local", Port: 7001, HostKeyCheck: "tofu"},
 		`{"kind":"vnc","host":"10.0.0.5"}`:                                {Kind: "vnc", Host: "10.0.0.5", Port: 5900, HostKeyCheck: "tofu"},
+		`{"kind":"rdp","host":"10.0.0.6"}`:                                {Kind: "rdp", Host: "10.0.0.6", Port: 3389, HostKeyCheck: "tofu"},
 		`{"kind":"ssh","host":"h","port":2222,"hostKeyCheck":"off"}`:      {Kind: "ssh", Host: "h", Port: 2222, HostKeyCheck: "off"},
 		`{"kind":"ssh","host":"h","legacyKex":true,"legacyCiphers":true}`: {Kind: "ssh", Host: "h", Port: 22, LegacyKex: true, LegacyCiphers: true, HostKeyCheck: "tofu"},
 		`{"kind":"telnet","host":"sw","via":[{"host":"r1","user":"a"},{"kind":"ssh","host":"r2","port":2222}]}`: {
@@ -118,6 +119,8 @@ func TestParseTarget(t *testing.T) {
 		`{"kind":"raw","host":"h"}`,
 		`{"kind":"vnc","host":"h","user":"u"}`,
 		`{"kind":"vnc","host":"h","via":[{"host":"r1"}]}`,
+		`{"kind":"rdp","host":"h","user":"u"}`,
+		`{"kind":"rdp","host":"h","via":[{"host":"r1"}]}`,
 		`{"kind":"ssh","host":"h","port":0.5}`,
 		`{"kind":"ssh","host":"h","port":"22"}`,
 		`{"kind":"ssh","host":"h","port":65536}`,

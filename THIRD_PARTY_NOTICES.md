@@ -35,6 +35,7 @@ Polices d'Excalidraw servies par l'application (copiées depuis `@excalidraw/exc
 | qrcode-generator (QR code de la double authentification, dessiné dans le navigateur) | MIT | <https://github.com/kazuhikoarase/qrcode-generator> |
 | marked (Markdown des notebooks, rendu dans un cadre isolé) | MIT | <https://github.com/markedjs/marked> |
 | noVNC (`@novnc/novnc`, bureau à distance, non modifié ; chargé seulement à l'ouverture d'un bureau) | MPL-2.0 (pako inclus : MIT et Zlib) | <https://github.com/novnc/noVNC> |
+| IronRDP (`@devolutions/iron-remote-desktop`, `@devolutions/iron-remote-desktop-rdp` : client RDP en WebAssembly, non modifié ; chargé seulement à l'ouverture d'un bureau RDP) | MIT OR Apache-2.0 | <https://github.com/Devolutions/IronRDP> |
 
 ## Serveur
 

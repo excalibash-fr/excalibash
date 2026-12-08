@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { base32Decode, totp as totpAt } from "../server/src/totp.ts";
+import { startFakeRdp } from "./fakeRdp.mts";
 import { FB_RGB, startFakeVnc } from "./fakeVnc.mts";
 import { chromium, type Browser, type BrowserContext, type Page } from "../web/node_modules/playwright-core/index.mjs";
 
@@ -338,6 +339,7 @@ try {
     await A.page.getByTitle(/^Ajouter : Telnet \/ SSH/).first().click();
     await A.page.getByRole("tab", { name: /Bureau à distance/ }).click();
     const vncPanel = A.page.locator(".access-panel").nth(2);
+    await vncPanel.getByRole("radio", { name: "VNC" }).click();
     await vncPanel.getByLabel("Hôte (vu depuis la machine)").fill("127.0.0.1");
     await vncPanel.getByLabel("Port").fill(String(vncServer.port));
     await vncPanel.getByRole("button", { name: "Se connecter" }).click();
@@ -364,6 +366,34 @@ try {
     await noConsoleErrors("bureau à distance : aucune erreur console");
   } finally {
     vncServer.close();
+  }
+
+  block("4c. Bureau à distance (RDP)");
+  const rdpServer = await startFakeRdp();
+  try {
+    await A.page.getByTitle(/^Ajouter : Telnet \/ SSH/).first().click();
+    await A.page.getByRole("tab", { name: /Bureau à distance/ }).click();
+    const rdpPanel = A.page.locator(".access-panel").nth(2);
+    ok((await rdpPanel.getByRole("radio", { name: /RDP/ }).getAttribute("aria-checked")) === "true", "RDP est le protocole proposé par défaut");
+    ok((await rdpPanel.getByLabel("Port").inputValue()) === "3389", "port RDP par défaut : 3389");
+    await rdpPanel.getByLabel("Hôte (vu depuis la machine)").fill("127.0.0.1");
+    await rdpPanel.getByLabel("Port").fill(String(rdpServer.port));
+    await rdpPanel.getByRole("button", { name: "Se connecter" }).click();
+    const rdpWin = A.page.locator(".vnc-win");
+    // IronRDP (WebAssembly) loads, then asks for the Windows account.
+    await rdpWin.getByPlaceholder(/^Utilisateur/).fill("testuser", { timeout: 30000 });
+    await rdpWin.getByPlaceholder("Mot de passe").fill("pw-de-test");
+    await rdpWin.getByRole("button", { name: "Se connecter" }).click();
+    await until("CredSSP reçu par le serveur RDP", () => rdpServer.credssp.length > 0, 20000);
+    ok(rdpServer.requests[0]?.includes(Buffer.from("mstshash=testuser").toString("hex")), "la requête X.224 d'IronRDP traverse l'agent (passerelle RDCleanPath)");
+    ok(rdpServer.credssp[0][0] === 0x30, "TLS établi par l'agent : le premier message CredSSP (NLA) arrive au serveur");
+    await until("fin de session expliquée", async () => (await rdpWin.innerText()).includes("pendant l'ouverture de session"), 15000);
+    ok(true, "coupure du serveur pendant l'authentification : message clair");
+    await rdpWin.getByTitle(/^Fermer/).click();
+    ok(!(await rdpWin.count()), "la fenêtre RDP se ferme");
+    await noConsoleErrors("bureau à distance RDP : aucune erreur console");
+  } finally {
+    rdpServer.close();
   }
 
   // ---- 5. Shared code window ----

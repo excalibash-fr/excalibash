@@ -152,9 +152,10 @@ export type RemoteTarget = {
    * JSON-lines protocol of board/kernelProtocol.ts: it has no host or port (send "" and 0), only cwd / kernel.
    *
    * "vnc" is a remote desktop: the agent relays the VNC server's bytes for the browser's VNC client
-   * (board/VncWindow.tsx); no user and no jump host.
+   * (board/VncWindow.tsx); no user and no jump host. "rdp" likewise, the agent being the
+   * RDCleanPath gateway of the browser's RDP client (board/RdpWindow.tsx).
    */
-  kind: "telnet" | "ssh" | "raw" | "jupyter" | "vnc";
+  kind: "telnet" | "ssh" | "raw" | "jupyter" | "vnc" | "rdp";
   host: string;
   port: number;
   /** Jupyter only: absolute or "~/"-relative working directory (the agent's home when absent). */

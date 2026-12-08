@@ -55,7 +55,8 @@ import { OutdatedError, supports } from "../agentCaps.ts";
 import { reportOutdated } from "../outdatedBus.ts";
 import { exportDiagram, exportTopology, type TopologyFormat } from "../board/exportDiagram.ts";
 import { FormFrame, MachineField, RemoteForm, useMachineChoice } from "../board/RemoteForm.tsx";
-import { VncForm, VncWindow, type VncTarget } from "../board/VncWindow.tsx";
+import { DesktopForm, VncWindow, type DesktopProto, type VncTarget } from "../board/VncWindow.tsx";
+import { RdpWindow } from "../board/RdpWindow.tsx";
 import { HOST_HEADER_RE, HOST_RE, stripBrackets } from "../validators.ts";
 import type { RemoteHop, RemoteTarget } from "../api.ts";
 
@@ -367,15 +368,15 @@ function Editor({ node }: { node: Node }) {
   /** Machine picker: for a brand-new node (header button, Alt+T) or a new shell on a node. */
   const [picker, setPicker] = useState<{ anchor: MenuAnchor; nodeId?: string } | null>(null);
   /** The remote desktop open in this tab (one at a time: its session is ours alone). */
-  const [vnc, setVnc] = useState<{ key: string; machine: Machine; target: VncTarget } | null>(null);
-  const openVnc = (machine: Machine, target: VncTarget) => {
-    if (!supports(machine.agentCaps, "vnc")) {
-      const e = new OutdatedError(machine.name, "vnc");
+  const [desktop, setDesktop] = useState<{ key: string; proto: DesktopProto; machine: Machine; target: VncTarget } | null>(null);
+  const openDesktop = (machine: Machine, proto: DesktopProto, target: VncTarget) => {
+    if (!supports(machine.agentCaps, proto)) {
+      const e = new OutdatedError(machine.name, proto);
       reportOutdated(e);
       return toast(e.message);
     }
     writeStorage(LAST_MACHINE, machine.id);
-    setVnc({ key: crypto.randomUUID(), machine, target });
+    setDesktop({ key: crypto.randomUUID(), proto, machine, target });
   };
   /** Shell list of a node with several shells, opened by clicking its icon. */
   const [nodeMenu, setNodeMenu] = useState<{ anchor: MenuAnchor; nodeId: string } | null>(null);
@@ -1841,18 +1842,23 @@ function Editor({ node }: { node: Node }) {
                   }
                 }}
               />
-              <VncForm
+              <DesktopForm
                 defaultHost={device?.target.host}
                 defaultMachineId={nodeMachineId(nodeId) ?? readStorage(LAST_MACHINE)}
-                onCreate={(machine, target) => {
+                onCreate={(machine, proto, target) => {
                   setAccess(null);
-                  openVnc(machine, target);
+                  openDesktop(machine, proto, target);
                 }}
               />
             </AccessDialog>
           );
         })()}
-      {vnc && <VncWindow key={vnc.key} session={session} machine={vnc.machine} target={vnc.target} onClose={() => setVnc(null)} />}
+      {desktop &&
+        (desktop.proto === "rdp" ? (
+          <RdpWindow key={desktop.key} session={session} machine={desktop.machine} target={desktop.target} onClose={() => setDesktop(null)} />
+        ) : (
+          <VncWindow key={desktop.key} session={session} machine={desktop.machine} target={desktop.target} onClose={() => setDesktop(null)} />
+        ))}
       {cableEdit &&
         (() => {
           const x = excalidrawRef.current;

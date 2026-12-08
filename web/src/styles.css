@@ -3253,6 +3253,13 @@ html.dark .nb-banner {
   position: absolute;
   inset: 0;
 }
+/* IronRDP's component: fills the window, the desktop scaled to fit inside. */
+.rdp-screen {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  background: #0b1020;
+}
 .vnc-veil {
   position: absolute;
   inset: 0;
