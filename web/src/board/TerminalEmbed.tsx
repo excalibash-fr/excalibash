@@ -319,13 +319,15 @@ export function TerminalEmbed({ session, terminalId, active, collapsed, title, i
     };
     const onPaste = (e: ClipboardEvent) => {
       if (!mine(e)) return;
-      e.stopPropagation();
+      // Inside the window: let it reach xterm's textarea (and the multi-line guard below). Stopping it
+      // here, in the capture phase, would stop it before its target; the window's own listener keeps
+      // it from the canvas once xterm has it.
+      if (rootRef.current?.contains(e.target as Node)) return;
       // Pasted while the focus is elsewhere in the canvas: send it to the shell ourselves.
-      if (!rootRef.current?.contains(e.target as Node)) {
-        e.preventDefault();
-        const text = e.clipboardData?.getData("text");
-        if (text) termRef.current?.paste(text);
-      }
+      e.stopPropagation();
+      e.preventDefault();
+      const text = e.clipboardData?.getData("text");
+      if (text) termRef.current?.paste(text);
     };
     document.addEventListener("copy", onCopy, true);
     document.addEventListener("cut", onCut, true);

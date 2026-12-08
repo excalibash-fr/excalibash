@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { base32Decode, totp as totpAt } from "../server/src/totp.ts";
 import { startFakeRdp } from "./fakeRdp.mts";
 import { FB_RGB, startFakeVnc } from "./fakeVnc.mts";
-import { chromium, type Browser, type BrowserContext, type Page } from "../web/node_modules/playwright-core/index.mjs";
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "../web/node_modules/playwright-core/index.mjs";
 
 const BASE = process.env.BASE ?? "http://127.0.0.1:6797";
 const DB = process.env.DB!;
@@ -30,6 +30,16 @@ if (!existsSync(CHROME)) {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Polls `fn` until it returns something truthy (no blind sleeps). */
+/** What Ctrl+V does in a terminal: the browser's paste event on xterm's textarea (headless keys don't reach a clipboard). */
+async function pasteInto(xterm: Locator, text: string) {
+  await xterm.locator(".xterm-helper-textarea").evaluate((ta, t) => {
+    (ta as HTMLElement).focus();
+    const dt = new DataTransfer();
+    dt.setData("text/plain", t);
+    ta.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, text);
+}
+
 async function until<T>(what: string, fn: () => Promise<T | false | null | undefined> | T | false | null | undefined, ms = 15000): Promise<T> {
   const end = Date.now() + ms;
   let last: unknown;
@@ -329,6 +339,12 @@ try {
   await until("sortie du shell", async () => /bonjour-42 rrrr ppp/.test(await term.locator(".xterm-rows").innerText()), 20000);
   ok(true, "la saisie atteint le shell réel et la sortie « bonjour-42 » apparaît dans le DOM xterm");
   ok((await activeTool(A.page)) === toolBefore, `les touches tapées dans le terminal ne changent pas l'outil Excalidraw (${toolBefore})`);
+  // Ctrl+V: the browser's paste event on xterm's textarea (keys can't reach the real clipboard here).
+  await pasteInto(term, "echo colle-$((40+2))");
+  await term.locator(".xterm-helper-textarea").focus();
+  await A.page.keyboard.press("Enter");
+  await until("collage dans le shell", async () => /colle-42/.test(await term.locator(".xterm-rows").innerText()), 20000);
+  ok(true, "coller (Ctrl+V) dans le terminal atteint le shell");
   await noConsoleErrors("terminal : aucune erreur console");
 
   // ---- 4b. Remote desktop (VNC) ----
@@ -577,6 +593,12 @@ try {
   await A.page.keyboard.press("Enter");
   await until("sortie dans les deux terminaux", async () => (await termText(0)).includes("diffusion-42") && (await termText(1)).includes("diffusion-42"), 20000);
   ok(true, "ce qui est tapé dans un terminal de la diffusion s'exécute dans les deux shells");
+  await pasteInto(A.page.locator(".term:not(.code) .xterm").nth(1), "echo un\necho deux\n");
+  const pasteDlg = A.page.getByRole("dialog").filter({ hasText: /Coller 2 lignes dans 2 terminaux/ });
+  await pasteDlg.waitFor({ timeout: 10000 });
+  ok(true, "coller plusieurs lignes dans la diffusion demande confirmation");
+  await pasteDlg.getByRole("button", { name: "Annuler" }).click();
+  await focusTerm(1);
   await A.page.keyboard.press("Alt+b");
   await focusTerm(0);
   await A.page.keyboard.press("Alt+b");
