@@ -26,6 +26,16 @@ Tout le TP tient sur un seul tableau, partagé avec le binôme ou le prof. Les d
 
 ## Fonctionnalités
 
+- **Terminaux sur le schéma.** Clique sur une machine du dessin : son shell s'ouvre dans une fenêtre du tableau, sur la vraie machine (Linux, macOS ou Windows, via un petit agent sans port à ouvrir).
+- **Chiffré de bout en bout.** Dessins, noms, terminaux, fichiers : tout est chiffré dans le navigateur, le serveur ne voit que des données illisibles.
+- **À plusieurs en temps réel.** Dessin, curseurs, terminaux, code et notebooks partagés avec le binôme ou le prof ; dossiers partagés en lecture ou en édition.
+- **Les équipements du réseau.** Telnet et SSH vers les switchs et routeurs (même anciens), bureau à distance RDP ou VNC, sites web des machines dans le tableau.
+- **Du câble à la config.** Les câbles dessinés génèrent la config (Cisco IOS, Linux, netplan), vérifient le schéma face aux vraies interfaces, lancent une capture pcap ou s'exportent (PNG, SVG, Containerlab, Mermaid).
+- **Fichiers joints.** Un PDF, une image ou un texte posé sur la maquette s'ouvre au double-clic ; le reste se télécharge.
+
+<details>
+<summary><b>Toutes les fonctionnalités en détail</b></summary>
+
 - **Terminaux sur le canvas.** Une icône de machine porte un ou plusieurs shells, chacun dans sa fenêtre. L'icône se personnalise avec la bibliothèque Excalidraw. <kbd>Alt</kbd>+<kbd>T</kbd> ouvre un shell, <kbd>Alt</kbd>+<kbd>R</kbd> ou un double-clic sur la barre de titre le masque sans l'arrêter. <kbd>Alt</kbd>+<kbd>B</kbd> diffuse la saisie du terminal actif vers les autres terminaux diffusés (comme `synchronize-panes` de tmux ; local à ton onglet, « Tout arrêter » dans l'en-tête ou le dock). <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>F</kbd> cherche dans l'historique, et l'en-tête exporte l'historique en `.txt` ou enregistre la sortie en `.cast` (asciinema), le tout dans le navigateur.
 - **Historique des tableaux.** Le bouton « Historique » de l'en-tête liste les versions passées (une toutes les 15 minutes de travail au plus, et une à la fin de chaque session), affiche un aperçu et restaure la version choisie. La restauration est une modification normale : elle se synchronise et s'annule avec <kbd>Ctrl</kbd>+<kbd>Z</kbd>, et ne touche ni aux terminaux ni aux sites ouverts. Le serveur ne copie que des chiffrés, déchiffrés dans le navigateur.
 - **Telnet et SSH vers les équipements.** Un switch, un routeur ou un PC joignable depuis une machine s'ouvre en Telnet, SSH ou TCP brut dans un terminal du tableau. Le client est intégré à l'agent. L'option « Équipement ancien » réactive les vieux algorithmes SSH (`diffie-hellman-group1-sha1`, `ssh-rsa`, CBC) qui provoquent les erreurs « no matching key exchange method found ». On peut aussi **rebondir** : passer par un ou plusieurs équipements SSH (comme `ssh -J`) pour joindre un équipement qui n'est pas accessible directement depuis la machine, par exemple depuis l'icône d'un routeur avec « Rebondir vers un autre équipement ».
@@ -47,6 +57,8 @@ Tout le TP tient sur un seul tableau, partagé avec le binôme ou le prof. Les d
 - **Mise à jour des agents en un clic.** Depuis la page Machines ou un tableau, si l'instance publie une version signée. L'agent ne l'installe que si la signature Ed25519 vérifie avec la clé publique compilée dans son programme (le serveur ne fait que distribuer) ; pas de retour en arrière, retour automatique si le nouvel agent ne se reconnecte pas. Voir [docs/RELEASE.md](docs/RELEASE.md) et [docs/SECURITY.md](docs/SECURITY.md#mise-à-jour-des-agents).
 - **Client MCP local.** Un petit programme Node (sans dépendance) expose tes tableaux et terminaux à un client MCP, avec ton propre compte : il déchiffre sur ta machine, comme le navigateur, et le serveur ne voit rien de plus. Lecture seule par défaut. Voir [docs/MCP.md](docs/MCP.md).
 - **Comptes.** Le mot de passe ne quitte pas le navigateur et une clé de récupération est remise à l'inscription. « Mon compte » liste les appareils connectés (navigateur et préfixe d'IP approximatifs, dernière activité) et permet de les déconnecter un à un ou tous d'un coup. Les inscriptions se font sur invitation ou sont ouvertes à tous, avec vérification par email. Le panneau d'administration gère les comptes et le stockage sans accès au contenu.
+
+</details>
 
 <table>
   <tr>
