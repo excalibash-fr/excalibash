@@ -345,6 +345,27 @@ try {
   await A.page.keyboard.press("Enter");
   await until("collage dans le shell", async () => /colle-42/.test(await term.locator(".xterm-rows").innerText()), 20000);
   ok(true, "coller (Ctrl+V) dans le terminal atteint le shell");
+  // Navigation mode (issue #69): the drawing is locked for this editor, the shell stays usable.
+  {
+    const navBtn = A.page.getByTestId("nav-mode");
+    await navBtn.click();
+    await until("mode navigation", async () => (await navBtn.getAttribute("aria-pressed")) === "true");
+    ok((await A.page.getByTitle(/^Câble/).count()) === 0 && (await A.page.getByTitle(/^Nouvelle machine \+ shell/).count()) === 0, "mode navigation : boutons Câble et Terminal retirés");
+    ok((await A.page.locator('input[data-testid^="toolbar-"]').count()) === 0, "mode navigation : la barre d'outils de dessin disparaît");
+    await term.locator(".xterm-helper-textarea").focus();
+    await A.page.keyboard.type("echo nav-$((40+2))");
+    await A.page.keyboard.press("Enter");
+    await until("shell en mode navigation", async () => /nav-42/.test(await term.locator(".xterm-rows").innerText()), 20000);
+    ok(true, "mode navigation : le shell reste utilisable");
+    const saved = await A.page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("eb-nav:")).map((k) => localStorage.getItem(k)));
+    ok(saved.includes("1"), "mode navigation : mémorisé dans ce navigateur");
+    await navBtn.click();
+    await until("retour en édition", async () => (await A.page.locator('input[data-testid^="toolbar-"]').count()) > 0, 15000);
+    ok((await A.page.getByTitle(/^Câble/).count()) === 1, "mode navigation : un clic repasse en édition");
+    // Switching modes deactivates the window (Excalidraw deselects): a click in the shell takes it back.
+    await term.click({ force: true });
+    await until("shell réactivé", () => term.locator(".xterm-helper-textarea").evaluate((t) => t === document.activeElement));
+  }
   await noConsoleErrors("terminal : aucune erreur console");
 
   // ---- 4b. Remote desktop (VNC) ----
