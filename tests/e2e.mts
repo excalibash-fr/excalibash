@@ -51,7 +51,7 @@ async function api(method: string, path: string, body?: unknown) {
   return { status: r.status, body: j as any };
 }
 
-type U = { user: any; keys: c.KeyPair; cookie: string; recovery: string };
+type U = { user: any; keys: c.KeyPair; cookie: string; recovery: string; pkcs8?: Uint8Array };
 
 const pow = async () => solveChallenge((await api("GET", "/auth/challenge")).body);
 
@@ -97,7 +97,7 @@ async function register(email: string, name: string, password: string, invite?: 
     if (v.status !== 200) throw new Error(`verify ${email}: ${JSON.stringify(v.body)}`);
     user = v.body.user;
   }
-  return { user, keys: { priv: await c.importPrivateKey(kp.pkcs8), pub: kp.pub }, cookie: jar.current, recovery: c.formatRecoveryKey(rraw) };
+  return { user, keys: { priv: await c.importPrivateKey(kp.pkcs8), pub: kp.pub }, cookie: jar.current, recovery: c.formatRecoveryKey(rraw), pkcs8: kp.pkcs8 };
 }
 
 async function as<T>(u: U, fn: () => Promise<T>): Promise<T> {
@@ -2211,19 +2211,33 @@ if (process.env.UPDATE_V1_BIN && process.env.UPDATE_SIGN && process.env.UPDATE_K
   // Two accounts: Maxine (will be admin) and Nolan (plain user).
   let maxine = await register("maxine@test.local", "Maxine", "maxine-password-1", await invite());
   const nolan = await register("nolan@test.local", "Nolan", "nolan-password-1", await invite());
-  // Logging in with the display name instead of the email (case-insensitive).
+  // Logging in with the display name: its own salt, proof and copy of the private key, set up with the password.
   {
+    const salt = async (login: string) => (jar.current = "", (await api("POST", "/auth/prelogin", { email: login })).body.salt as string);
+    const before = await loginStep1("Nolan", "nolan-password-1");
+    ok(before.status === 401, "connexion par nom : refusée tant qu'elle n'est pas activée (première connexion par email)");
+    const nameFields = async (password: string) => {
+      const nameSalt = c.toB64(c.randomBytes(16));
+      const k = await c.deriveAccountKeys(password, nameSalt);
+      return { nameSalt, nameAuthKey: k.authKey, nameEncPrivateKey: await c.box(k.masterKey, nolan.pkcs8!, c.AAD.priv(nolan.user.id)) };
+    };
+    const { body: pre } = await api("POST", "/auth/prelogin", { email: "nolan@test.local" });
+    const nolanAuth = (await c.deriveAccountKeys("nolan-password-1", pre.salt)).authKey;
+    ok((await as(nolan, async () => api("POST", "/auth/name-login", { authKey: "faux", ...(await nameFields("autre-mdp-123")) }))).status === 400, "connexion par nom : l'activation exige le mot de passe actuel");
+    ok((await as(nolan, async () => api("POST", "/auth/name-login", { authKey: nolanAuth, ...(await nameFields("nolan-password-1")) }))).status === 200, "connexion par nom : activée avec le mot de passe");
+    ok((await salt("nolan")) !== (await salt("nolan@test.local")), "connexion par nom : le sel du nom n'est pas celui de l'email (rien à comparer)");
     const byName = await loginStep1("nOLAN", "nolan-password-1");
-    ok(byName.status === 200 && byName.body.user?.id === nolan.user.id, "connexion : le nom (sans casse) remplace l'email");
+    ok(byName.status === 200 && byName.body.user?.id === nolan.user.id && byName.body.user.nameLogin === true, "connexion : le nom (sans casse) remplace l'email");
+    const back = await c.unbox((await c.deriveAccountKeys("nolan-password-1", await salt("Nolan"))).masterKey, byName.body.keys.encPrivateKey, c.AAD.priv(nolan.user.id));
+    ok(c.toB64(back) === c.toB64(nolan.pkcs8!), "connexion par nom : la clé privée s'ouvre avec le mot de passe");
     const wrong = await loginStep1("Nolan", "pas-le-bon-mdp-1");
     ok(wrong.status === 401 && /^Nom ou mot de passe incorrect/.test(wrong.body.error), "connexion par nom : mauvais mot de passe refusé");
-    const ghost = await loginStep1("Personne-ici", "nolan-password-1");
-    ok(ghost.status === 401, "connexion par nom : nom inconnu refusé comme un mauvais mot de passe");
+    ok((await loginStep1("Personne-ici", "nolan-password-1")).status === 401, "connexion par nom : nom inconnu refusé comme un mauvais mot de passe");
     const twin = await register("nolan2@test.local", "NOLAN", "nolan-password-2", await invite());
-    const shared = await loginStep1("Nolan", "nolan-password-1");
-    ok(shared.status === 401, "connexion par nom : un nom porté par deux comptes ne connecte personne");
+    ok((await loginStep1("Nolan", "nolan-password-1")).status === 401, "connexion par nom : un nom porté par deux comptes ne connecte personne");
     ok((await loginStep1("nolan@test.local", "nolan-password-1")).status === 200, "connexion par nom : l'email reste accepté");
     await as(alice, () => api("DELETE", `/admin/users/${twin.user.id}`));
+    ok((await loginStep1("Nolan", "nolan-password-1")).status === 200, "connexion par nom : de nouveau possible une fois le nom unique");
   }
   await as(alice, () => api("PATCH", `/admin/users/${maxine.user.id}`, { isAdmin: true }));
   let maxPw = "maxine-password-1";

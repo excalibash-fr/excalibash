@@ -108,8 +108,8 @@ authApi.get("/status", (_req, res) => {
 authApi.post("/prelogin", (req, res) => {
   limit(`pre:${req.ip}`, 30);
   const login = str(req.body.email);
-  const row = findUserForLogin(login);
-  res.json({ salt: row ? row.kdf_salt : fakeSalt(login.trim().toLowerCase()) });
+  const found = findUserForLogin(login);
+  res.json({ salt: found ? (found.byName ? found.row.name_salt : found.row.kdf_salt) : fakeSalt(login) });
 });
 
 type InviteRow = { token_hash: string; expires_at: number; used_by: string | null };
@@ -149,6 +149,7 @@ authApi.post("/register", async (req, res) => {
   // registrations can't both pass them (nor both become the first, admin, account).
   const authHash = await hashSecretAsync(blob(b.authKey, 100));
   const recoveryHash = await hashSecretAsync(blob(b.recoveryAuth, 100));
+  const byName = await nameCreds(b);
   const existing = findUserByEmail(email);
   if (existing && emailEnabled() && !flags(existing.id).email_verified) {
     throw new HttpError(409, "Un compte attend déjà la vérification de cet email : utilise « Renvoyer le code » ou réessaie dans 24 h");
@@ -173,6 +174,7 @@ authApi.post("/register", async (req, res) => {
     pickColor(userCount()),
     Date.now(),
   );
+  if (byName) setNameCreds(b.id, byName);
   if (first) setupCode = null;
   if (invite) db.prepare("UPDATE invites SET used_by = ? WHERE token_hash = ?").run(b.id, invite.token_hash);
   if (verify) {
@@ -241,31 +243,45 @@ authApi.post("/login", async (req, res) => {
   // `email` is an email or a name: the account's email keys the limits and the lock, so trying
   // both spellings of one account doesn't double the attempts.
   const login = str(req.body.email);
-  const row = findUserForLogin(login);
+  const found = findUserForLogin(login);
+  const row = found?.row;
   const account = (row ? row.email : login.trim()).toLowerCase();
   limit(`login:${req.ip}`, 20);
   limit(`login:${account}`, 8);
   const keys = { account, ip: req.ip! };
   assertNotLocked("login", keys);
   const authKey = String(req.body.authKey ?? "");
-  if (!row || !(await verifySecretAsync(authKey, row.auth_hash))) {
+  if (!row || !(await verifySecretAsync(authKey, found!.byName ? row.name_auth_hash! : row.auth_hash))) {
     if (!row) await burnVerifyAsync(authKey);
     await failed("login", keys, row ? { account: row.id } : {});
-    throw new HttpError(401, login.includes("@") ? "Email ou mot de passe incorrect" : "Nom ou mot de passe incorrect (si un autre compte porte le même nom, utilise ton email)");
+    throw new HttpError(
+      401,
+      login.includes("@") ? "Email ou mot de passe incorrect" : "Nom ou mot de passe incorrect (la première fois, ou si un autre compte porte le même nom, utilise ton email)",
+    );
   }
   succeeded("login", keys);
   if (!flags(row.id).email_verified) coded(403, "Vérifie ton email pour te connecter.", "EMAIL_NOT_VERIFIED");
   checkSuspended(row.id);
   // Password right, second factor on: no session and no keys until the code is given (POST /mfa).
   if (row.totp_enabled) {
-    res.json({ mfaRequired: true, mfaToken: issueMfaToken(row.id) });
+    res.json({ mfaRequired: true, mfaToken: issueMfaToken(row.id, found!.byName ? "login-name" : "login") });
     return;
   }
-  finishLogin(req, res, row);
+  finishLogin(req, res, row, found!.byName);
 });
 
+/** Name login credentials from a request body (all three, or none). */
+function nameCreds(b: any): Promise<[string, string, string] | null> | null {
+  if (b?.nameSalt === undefined && b?.nameAuthKey === undefined && b?.nameEncPrivateKey === undefined) return null;
+  return hashSecretAsync(blob(b.nameAuthKey, 100)).then((h) => [blob(b.nameSalt, 64), h, blob(b.nameEncPrivateKey, 400)]);
+}
+
+function setNameCreds(id: string, c: [string, string, string] | null) {
+  db.prepare("UPDATE users SET name_salt = ?, name_auth_hash = ?, name_enc_private_key = ? WHERE id = ?").run(c?.[0] ?? null, c?.[1] ?? null, c?.[2] ?? null, id);
+}
+
 /** Opens the session and answers a login: the user and the encrypted private key. */
-function finishLogin(req: Request, res: Response, row: UserRow) {
+function finishLogin(req: Request, res: Response, row: UserRow, byName = false) {
   createSession(req, res, row.id);
   const when = new Date().toLocaleString("fr-FR", { dateStyle: "full", timeStyle: "short" });
   notify(req, [row.id], "newLogin", "Excalibash : nouvelle connexion à ton compte", () => ({
@@ -274,7 +290,7 @@ function finishLogin(req: Request, res: Response, row: UserRow) {
     button: mailLink(req, "/account", "Changer mon mot de passe"),
     note: "Si c'est toi, tu n'as rien à faire. Sinon, change ton mot de passe tout de suite : les autres appareils seront déconnectés.",
   }));
-  res.json({ user: toUser(row), keys: { publicKey: row.public_key, encPrivateKey: row.enc_private_key } });
+  res.json({ user: toUser(row), keys: { publicKey: row.public_key, encPrivateKey: byName ? row.name_enc_private_key : row.enc_private_key } });
 }
 
 const BAD_CODE = "Code incorrect";
@@ -292,7 +308,9 @@ async function badCode(userId: string | undefined, ip: string): Promise<HttpErro
 authApi.post("/mfa", async (req, res) => {
   limit(`mfa:${req.ip}`, 60);
   const token = typeof req.body.mfaToken === "string" ? req.body.mfaToken.slice(0, 100) : "";
-  const userId = mfaTokenUser(token);
+  // The token remembers whether the password was the name's: the answer then carries the name's copy of the key.
+  const byName = !mfaTokenUser(token) && !!mfaTokenUser(token, "login-name");
+  const userId = mfaTokenUser(token, byName ? "login-name" : "login");
   const keys = { account: userId, ip: req.ip! };
   assertNotLocked("mfa", keys);
   const row = userId ? getUserRow(userId) : undefined;
@@ -307,7 +325,7 @@ authApi.post("/mfa", async (req, res) => {
   if (used === "backup") securityEvent("mfa_backup_used", { account: row.id, remaining: backupRemaining(row.id) });
   if (!flags(row.id).email_verified) coded(403, "Vérifie ton email pour te connecter.", "EMAIL_NOT_VERIFIED");
   checkSuspended(row.id);
-  finishLogin(req, res, row);
+  finishLogin(req, res, row, byName);
 });
 
 /** The account whose recovery key the request proves (401 otherwise); failures are counted like logins. */
@@ -368,12 +386,15 @@ authApi.post("/recover/finish", async (req, res) => {
     }
     dropMfaToken(mfaToken);
   }
+  const nameAfter = await nameCreds(req.body);
   db.prepare("UPDATE users SET auth_hash = ?, kdf_salt = ?, enc_private_key = ? WHERE id = ?").run(
     await hashSecretAsync(blob(req.body.authKey, 100)),
     blob(req.body.salt, 64),
     blob(req.body.encPrivateKey, 400),
     row.id,
   );
+  // The name's credentials follow the password: replaced, or dropped.
+  setNameCreds(row.id, nameAfter);
   db.prepare("DELETE FROM sessions WHERE user_id = ?").run(row.id);
   dropUserTunnelSessions(row.id);
   dropMfaTokensOf(row.id);
@@ -424,17 +445,39 @@ authApi.post("/password", async (req, res) => {
     throw new HttpError(400, "Mot de passe actuel incorrect");
   }
   succeeded("reauth", keys);
+  const nameAfter = await nameCreds(req.body);
   db.prepare("UPDATE users SET auth_hash = ?, kdf_salt = ?, enc_private_key = ? WHERE id = ?").run(
     hashSecret(blob(req.body.newAuthKey, 100)),
     blob(req.body.newSalt, 64),
     blob(req.body.newEncPrivateKey, 400),
     row.id,
   );
+  setNameCreds(row.id, nameAfter);
   // Every other device must log in again with the new password.
   db.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?").run(row.id, currentSessionHash(req) ?? "");
   dropUserTunnelSessions(row.id, currentSessionHash(req) ?? "");
   dropMfaTokensOf(row.id);
   kickUser(row.id, 4001, "session terminée");
+  res.json({ ok: true });
+});
+
+/**
+ * Sets up logging in with the name (accounts made before it, or after it was dropped). The current password
+ * must be proven: a stolen session alone can't add a second password.
+ */
+authApi.post("/name-login", async (req, res) => {
+  limit(`pw:${req.user!.id}`, 5);
+  const keys = { account: req.user!.id, ip: req.ip! };
+  assertNotLocked("reauth", keys);
+  const row = getUserRow(req.user!.id)!;
+  if (!(await verifySecretAsync(String(req.body.authKey ?? ""), row.auth_hash))) {
+    await failed("reauth", keys);
+    throw new HttpError(400, "Mot de passe incorrect");
+  }
+  succeeded("reauth", keys);
+  const c = await nameCreds(req.body);
+  if (!c) throw new HttpError(400, "Requête invalide");
+  setNameCreds(row.id, c);
   res.json({ ok: true });
 });
 

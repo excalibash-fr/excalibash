@@ -90,7 +90,7 @@ export const mfaRequiredForAdmins = (): boolean => getSetting("mfa_required_admi
 const TOKEN_TTL = 5 * 60_000;
 const TOKEN_TRIES = 5;
 const MAX_TOKENS = 10_000;
-type Kind = "login" | "recover"; // a token of one flow never works in the other
+type Kind = "login" | "login-name" | "recover"; // a token of one flow never works in the other
 type Pending = { userId: string; kind: Kind; expires: number; tries: number };
 const tokens = new Map<string, Pending>(); // by sha256 of the token: a memory dump does not yield usable tokens
 

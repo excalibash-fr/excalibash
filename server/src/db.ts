@@ -205,6 +205,11 @@ addColumn("users", "discoverable", "INTEGER NOT NULL DEFAULT 1"); // legacy, no 
 addColumn("users", "findable_name", "INTEGER NOT NULL DEFAULT 1");
 addColumn("users", "findable_email", "INTEGER NOT NULL DEFAULT 0");
 addColumn("users", "notify", "TEXT NOT NULL DEFAULT '{}'"); // email notifications, all off by default
+// Logging in with the name: its own salt, proof and copy of the private key, so the name's salt
+// can't be compared with the email's (it would confirm which email goes with a name).
+addColumn("users", "name_salt", "TEXT");
+addColumn("users", "name_auth_hash", "TEXT");
+addColumn("users", "name_enc_private_key", "TEXT");
 
 // Second factor (TOTP). The secrets are sealed with a key derived from server_secret (see mfa.ts); the backup codes
 // are stored as hashes. totp_last_step is the last accepted time step (a code works once).
