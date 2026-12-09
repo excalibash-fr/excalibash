@@ -75,6 +75,12 @@ export function HelpDialog({
                 barre sert aussi à la déplacer ; le cadenas la fixe en place.
               </li>
               <li>
+                <b>Navigation</b> (en haut, à côté du titre) : verrouille toute
+                la maquette pour toi, rien ne bouge ni ne s'efface par erreur.
+                Les machines s'ouvrent toujours au double-clic et les shells
+                restent utilisables. Un nouveau clic repasse en édition.
+              </li>
+              <li>
                 <b>Copier-coller</b> : sélectionne le texte puis{" "}
                 <Keys k="Ctrl+Maj+C" />. Sans sélection, <Keys k="Ctrl+C" />{" "}
                 interrompt la commande comme d'habitude.

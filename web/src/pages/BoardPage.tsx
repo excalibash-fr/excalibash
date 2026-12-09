@@ -4,7 +4,7 @@ import { CaptureUpdateAction, Excalidraw, MainMenu, newElementWith, sceneCoordsT
 import "@excalidraw/excalidraw/index.css";
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { ExcalidrawElement, NonDeleted, ExcalidrawEmbeddableElement, OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import { ArrowLeft, Cable, Check, Cloud, CloudOff, Download, Eye, FileCode, FileCode2, FileInput, FilePlus2, FolderOpen, Globe, NotebookPen, NotebookText, History, ListChecks, Loader2, Lock, Maximize2, Minimize2, MonitorUp, Moon, Palette, Plus, RefreshCw, Server, Share2, Spline, Sun, TerminalSquare } from "lucide-react";
+import { ArrowLeft, Cable, Check, Cloud, CloudOff, Download, Eye, FileCode, FileCode2, FileInput, FilePlus2, FolderOpen, Globe, NotebookPen, NotebookText, History, ListChecks, Loader2, Lock, LockOpen, Maximize2, Minimize2, MonitorUp, Moon, Palette, Plus, RefreshCw, Server, Share2, Spline, Sun, TerminalSquare } from "lucide-react";
 import { useKeys, useUser } from "../auth.tsx";
 import { BoardSession, isRemoteLabel, terminalIdOf, type ConnState, type Peer } from "../board/collab.ts";
 import { TerminalEmbed } from "../board/TerminalEmbed.tsx";
@@ -239,6 +239,11 @@ function Editor({ node }: { node: Node }) {
   const termButton = useRef<HTMLButtonElement>(null);
   const previewTimer = useRef<number | undefined>(undefined);
   const editor = node.role !== "viewer";
+  // Navigation mode (an editor's own lock, in this browser only): the drawing can't be changed by
+  // mistake (no moving, deleting or adding), while machines, shells and windows stay usable.
+  const navKey = `eb-nav:${node.id}`;
+  const [navMode, setNavMode] = useState(() => readStorage(navKey) === "1");
+  const drawing = editor && !navMode;
 
   const excalidrawRef = useRef(excalidraw);
   excalidrawRef.current = excalidraw;
@@ -648,7 +653,7 @@ function Editor({ node }: { node: Node }) {
 
   // Alt+T: new machine node + shell on the last machine used (or open the picker).
   useEffect(() => {
-    if (!editor) return;
+    if (!drawing) return;
     const onKey = async (e: KeyboardEvent) => {
       if (!e.altKey || e.code !== "KeyT" || e.ctrlKey || e.metaKey) return;
       if (inRemoteDesktop(e)) return; // the key belongs to the remote machine
@@ -661,7 +666,7 @@ function Editor({ node }: { node: Node }) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [newShell, editor, keys]);
+  }, [newShell, drawing, keys]);
 
   /** Alt+R / toolbar / title double-click: the "reduce" action for whatever is selected. */
   const reduce = useCallback((id: string) => {
@@ -1027,9 +1032,10 @@ function Editor({ node }: { node: Node }) {
         .reverse()
         .find((el) => el.type === "embeddable" && sx >= el.x && sx <= el.x + el.width && sy >= el.y && sy <= el.y + el.height);
       if (!hit || !(terminalIdOf(hit) || (hit.customData as any)?.codeId || (hit.customData as any)?.notebookId) || nodeDataOf(hit) || (hit.customData as TileData | undefined)?.collapsed) return;
-      // The title bar selects and moves the window, except when it is locked: then any click
-      // opens the shell (and its title bar buttons), since the window can't be selected.
-      if (sy <= hit.y + TERM_HEAD && !hit.locked) return;
+      // The title bar selects and moves the window, except when it is locked (or the whole drawing,
+      // in navigation mode): then any click opens the shell (and its title bar buttons), since the
+      // window can't be selected.
+      if (sy <= hit.y + TERM_HEAD && !hit.locked && drawing) return;
       if (st.activeEmbeddable?.element.id === hit.id && st.activeEmbeddable.state === "active") return;
       e.preventDefault();
       e.stopPropagation();
@@ -1038,7 +1044,7 @@ function Editor({ node }: { node: Node }) {
     };
     document.addEventListener("pointerdown", onDown, true);
     return () => document.removeEventListener("pointerdown", onDown, true);
-  }, [editor]);
+  }, [editor, drawing]);
 
   /** A draw.io file dropped into this board: its pages side by side, centered in the view, selected. */
   const importDrawio = useCallback(async (file: File) => {
@@ -1338,11 +1344,34 @@ function Editor({ node }: { node: Node }) {
         <button className="btn btn-icon btn-sm" title="Retour" onClick={() => navigate(node.parentId ? `/folder/${node.parentId}` : node.ownerId === user.id ? "/" : "/shared")}>
           <ArrowLeft size={18} />
         </button>
-        <BoardTitle name={node.name} editable={editor} onRename={(n) => renameItem(ctx, node.id, n).then(refresh).catch(toast.error)} />
+        <BoardTitle name={node.name} editable={drawing} onRename={(n) => renameItem(ctx, node.id, n).then(refresh).catch(toast.error)} />
         <span className="save-state" title="Chiffré de bout en bout">
           <Lock size={13} />
         </span>
         <ConnBadge state={conn} />
+        {editor && (
+          <button
+            className={`btn btn-sm ${navMode ? "btn-primary" : ""}`}
+            aria-pressed={navMode}
+            data-testid="nav-mode"
+            title={
+              navMode
+                ? "Mode navigation : la maquette est verrouillée (rien ne bouge ni ne s'efface), les terminaux restent utilisables. Clique pour repasser en édition."
+                : "Mode navigation : verrouille la maquette pour toi (rien ne bouge ni ne s'efface par erreur) ; les terminaux restent utilisables"
+            }
+            onClick={() => {
+              const next = !navMode;
+              if (next && cableMode) {
+                excalidrawRef.current?.setActiveTool({ type: "selection" });
+                stopCable();
+              }
+              writeStorage(navKey, next ? "1" : "0");
+              setNavMode(next);
+            }}
+          >
+            {navMode ? <Lock size={16} /> : <LockOpen size={16} />} Navigation
+          </button>
+        )}
         {!editor && (
           <span className="badge">
             <Eye size={12} /> Lecture seule
@@ -1359,7 +1388,7 @@ function Editor({ node }: { node: Node }) {
             </div>
           )}
         </div>
-        {editor && (
+        {drawing && (
           <button
             className={`btn btn-sm ${cableMode ? "btn-primary" : ""}`}
             aria-pressed={cableMode}
@@ -1369,7 +1398,7 @@ function Editor({ node }: { node: Node }) {
             <Spline size={16} /> Câble
           </button>
         )}
-        {editor && (
+        {drawing && (
           <button ref={termButton} className="btn btn-primary btn-sm" title="Nouvelle machine + shell (Alt+T)" onClick={(e) => setPicker(picker ? null : { anchor: e.currentTarget })}>
             <TerminalSquare size={16} /> Terminal
           </button>
@@ -1417,7 +1446,7 @@ function Editor({ node }: { node: Node }) {
           langCode="fr-FR"
           name={node.name}
           isCollaborating
-          viewModeEnabled={!editor}
+          viewModeEnabled={!drawing}
           onChange={onChange}
           onPointerUpdate={(p) => session.handlePointer(p as any)}
           renderEmbeddable={renderEmbeddable}
@@ -1425,12 +1454,12 @@ function Editor({ node }: { node: Node }) {
           onLinkOpen={(element, event) => {
             if (element.link?.startsWith(LINK_BASE)) event.preventDefault();
           }}
-          UIOptions={{ canvasActions: { saveToActiveFile: false, toggleTheme: true, loadScene: editor } }}
+          UIOptions={{ canvasActions: { saveToActiveFile: false, toggleTheme: true, loadScene: drawing } }}
         >
           {/* Excalidraw's menu without its "Excalidraw links" section. */}
           <MainMenu>
             <MainMenu.DefaultItems.LoadScene />
-            {editor && (
+            {drawing && (
               <MainMenu.Item icon={<FileInput size={16} />} onSelect={() => drawioInput.current?.click()}>
                 Importer un schéma draw.io…
               </MainMenu.Item>
@@ -1469,11 +1498,11 @@ function Editor({ node }: { node: Node }) {
           />
         )}
         <CaptureDock manager={captures} />
-        {schema && <SchemaPanel report={schema} editor={editor} labelOf={schemaEndLabel} onFix={fixSchema} onRecheck={() => void runSchema()} onClose={() => setSchema(null)} />}
+        {schema && <SchemaPanel report={schema} editor={drawing} labelOf={schemaEndLabel} onFix={fixSchema} onRecheck={() => void runSchema()} onClose={() => setSchema(null)} />}
         {updatingAgents && latestRelease && (
           <UpdateDialog machines={boardMachines} latest={latestRelease} boardId={node.id} onClose={() => setUpdatingAgents(false)} onChanged={() => refreshBoardMachines.current()} />
         )}
-        {historyOpen && <HistoryPanel boardId={node.id} boardKey={node.key!} api={excalidraw} editor={editor} onClose={() => setHistoryOpen(false)} />}
+        {historyOpen && <HistoryPanel boardId={node.id} boardKey={node.key!} api={excalidraw} editor={drawing} onClose={() => setHistoryOpen(false)} />}
         {editor && dock.length > 0 && (
           <WindowDock
             session={session}
@@ -1522,11 +1551,11 @@ function Editor({ node }: { node: Node }) {
             }}
           />
         )}
-        <PointTrash api={excalidraw} editable={editor} />
+        <PointTrash api={excalidraw} editable={drawing} />
         <CableOverlay
           marks={cableMarks}
           zoom={cableZoom}
-          editable={editor}
+          editable={drawing}
           onEdit={(m) => setCableEdit({ cableId: m.cableId, end: m.end })}
           onMoveLabel={(m, dx, dy) => excalidrawRef.current && m.info && setCableEnd(excalidrawRef.current, m.cableId, m.end, { ...m.info, dx, dy })}
           links={links}
