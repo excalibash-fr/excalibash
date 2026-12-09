@@ -4,7 +4,7 @@ import { CaptureUpdateAction, Excalidraw, MainMenu, newElementWith, sceneCoordsT
 import "@excalidraw/excalidraw/index.css";
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { ExcalidrawElement, NonDeleted, ExcalidrawEmbeddableElement, OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import { ArrowLeft, Cable, Check, Cloud, CloudOff, Download, Eye, FileCode, FileCode2, FileInput, FilePlus2, FolderOpen, Globe, NotebookPen, NotebookText, History, ListChecks, Loader2, Lock, LockOpen, Maximize2, Minimize2, MonitorUp, Moon, Palette, Plus, RefreshCw, Server, Share2, Spline, Sun, TerminalSquare } from "lucide-react";
+import { ArrowLeft, Cable, Check, Cloud, CloudOff, Download, Eye, FileCode, FileCode2, FileInput, FilePlus2, FolderOpen, Globe, NotebookPen, NotebookText, History, ListChecks, Loader2, Lock, LockOpen, Maximize2, Paperclip, Minimize2, MonitorUp, Moon, Palette, Plus, RefreshCw, Server, Share2, Spline, Sun, TerminalSquare } from "lucide-react";
 import { useKeys, useUser } from "../auth.tsx";
 import { BoardSession, isRemoteLabel, terminalIdOf, type ConnState, type Peer } from "../board/collab.ts";
 import { TerminalEmbed } from "../board/TerminalEmbed.tsx";
@@ -43,6 +43,8 @@ import { WindowDock, type DockGroup } from "../board/WindowDock.tsx";
 import { capturesOf } from "../board/captureManager.ts";
 import { CaptureDock } from "../board/CapturePanel.tsx";
 import { saveBlob } from "../download.ts";
+import { attachFiles, attachmentBlob, attachmentOf, MAX_ATTACH, viewKind, viewType, type Attachment } from "../board/attachments.ts";
+import { AttachmentTile, AttachmentViewer } from "../board/AttachmentView.tsx";
 import { cableEnds, cableOf, finishCable, maintainCables, setCableEnd, type End } from "../board/cables.ts";
 import { FileClient } from "../board/fileTransfer.ts";
 import { CableEndForm, CableOverlay, type CableMark } from "../board/CableOverlay.tsx";
@@ -388,6 +390,9 @@ function Editor({ node }: { node: Node }) {
   /** Excalibash's help, shown instead of Excalidraw's (whose dialog stays for drawing shortcuts). */
   const [helpOpen, setHelpOpen] = useState(false);
   const drawioInput = useRef<HTMLInputElement>(null);
+  const attachInput = useRef<HTMLInputElement>(null);
+  /** The attached file shown in the viewer. */
+  const [viewing, setViewing] = useState<{ a: Attachment; blob: Blob } | null>(null);
   const drawingHelp = useRef(false);
   /**
    * "Add" dialog: a Telnet / SSH session, a web view or a remote desktop. On a node all three are tabs; from
@@ -795,7 +800,7 @@ function Editor({ node }: { node: Node }) {
       const el = selected.length === 1 ? elements.find((e) => e.id === selected[0]) : undefined;
       const tid = terminalIdOf(el) ?? ((el?.customData as any)?.webId as string | undefined) ?? ((el?.customData as any)?.codeId as string | undefined) ?? ((el?.customData as any)?.notebookId as string | undefined);
       const nd = nodeDataOf(el);
-      setTerminalSelected(!!tid || !!nd);
+      setTerminalSelected(!!tid || !!nd || !!attachmentOf(el));
       const active = appState.activeEmbeddable?.element.id === el?.id && appState.activeEmbeddable?.state === "active";
       const x = excalidrawRef.current;
       const next =
@@ -1086,15 +1091,66 @@ function Editor({ node }: { node: Node }) {
     }
   }, []);
 
+  /** Opens an attached file in the viewer (PDF, image, text), or downloads it. */
+  const openAttachment = useCallback((a: Attachment) => {
+    const x = excalidrawRef.current;
+    const blob = x && attachmentBlob(x, a, viewType(a));
+    if (!blob) return toast.error("Ce fichier n'est pas encore arrivé (ou a été retiré du tableau)");
+    if (viewKind(a)) setViewing({ a, blob });
+    else saveBlob(blob, a.name);
+  }, []);
+
+  /** Adds files to the board as tiles (toolbar button, or files dropped on the canvas). */
+  const addAttachments = useCallback(async (files: File[], at?: { x: number; y: number }) => {
+    const x = excalidrawRef.current;
+    if (!x || !files.length) return;
+    try {
+      const { added, skipped } = await attachFiles(x, files, at);
+      if (skipped.length) toast.error(`Trop lourd (${Math.round(MAX_ATTACH / 1024 / 1024)} Mo max) : ${skipped.join(", ")}`);
+      if (added) toast(added > 1 ? `${added} fichiers ajoutés` : "Fichier ajouté");
+    } catch (e) {
+      toast.error(e);
+    }
+  }, []);
+
+  /**
+   * Files dropped on the canvas: images and Excalidraw scenes stay Excalidraw's; anything else
+   * (PDF, text, archives…) becomes an attached file where it was dropped.
+   */
+  const onCanvasDrop = useCallback(
+    (e: React.DragEvent) => {
+      const x = excalidrawRef.current;
+      const files = [...(e.dataTransfer?.files ?? [])];
+      if (!x || !drawing || !files.length) return;
+      if (files.every((f) => f.type.startsWith("image/") || /\.(excalidraw|excalidrawlib|json)$/i.test(f.name))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const at = viewportCoordsToSceneCoords({ clientX: e.clientX, clientY: e.clientY }, x.getAppState());
+      void addAttachments(files, at);
+    },
+    [drawing, addAttachments],
+  );
+
   /**
    * Double-click on a node's icon opens it; on a terminal's title bar, hides / reduces it, whether
-   * active or just selected.
+   * active or just selected. On an attached file, opens it (for viewers too).
    */
   const onCanvasDoubleClick = useCallback(
     (e: React.MouseEvent) => {
       const x = excalidrawRef.current;
-      if (!x || !editor || (e.target as HTMLElement).closest("button")) return;
+      if (!x || (e.target as HTMLElement).closest("button")) return;
       const { x: sx, y: sy } = viewportCoordsToSceneCoords({ clientX: e.clientX, clientY: e.clientY }, x.getAppState());
+      const file = [...x.getSceneElements()]
+        .reverse()
+        .find((el) => el.type === "embeddable" && sx >= el.x && sx <= el.x + el.width && sy >= el.y && sy <= el.y + el.height);
+      const att = attachmentOf(file);
+      if (att) {
+        e.preventDefault();
+        e.stopPropagation();
+        openAttachment(att);
+        return;
+      }
+      if (!editor) return;
       // The topmost embed under the pointer (icons and windows are embeds; drawings such as a
       // cable passing over an icon don't hide it). A window above the icon wins.
       const top = [...x.getSceneElements()]
@@ -1125,7 +1181,7 @@ function Editor({ node }: { node: Node }) {
       e.stopPropagation(); // keep Excalidraw from treating it as "edit / enter element"
       reduce(hit.id);
     },
-    [editor, reduce, openNode],
+    [editor, reduce, openNode, openAttachment],
   );
 
   const updateTerminalRef = useRef(updateTerminal);
@@ -1182,6 +1238,12 @@ function Editor({ node }: { node: Node }) {
     (element: NonDeleted<ExcalidrawEmbeddableElement>, appState: AppState) => {
       const active = appState.activeEmbeddable?.element.id === element.id && appState.activeEmbeddable.state === "active";
       const x = excalidrawRef.current;
+      const att = attachmentOf(element);
+      if (att) {
+        const f = viewKind(att) === "image" ? x?.getFiles()[att.fileId as any] : undefined;
+        const thumb = typeof f?.dataURL === "string" && f.dataURL.startsWith("data:image/") ? f.dataURL : null;
+        return <AttachmentTile a={att} thumb={thumb} active={active} onActivate={() => onNodeActivateRef.current(element.id)} />;
+      }
       const nd = nodeDataOf(element);
       if (nd) {
         return (
@@ -1403,6 +1465,11 @@ function Editor({ node }: { node: Node }) {
             <TerminalSquare size={16} /> Terminal
           </button>
         )}
+        {drawing && (
+          <button className="btn btn-icon btn-sm" data-testid="attach-button" title={`Joindre un fichier (PDF, image, texte… ${Math.round(MAX_ATTACH / 1024 / 1024)} Mo max) : double-clic dessus pour l'ouvrir ou le télécharger`} onClick={() => attachInput.current?.click()}>
+            <Paperclip size={16} />
+          </button>
+        )}
         {outdatedAgents > 0 && (
           <button
             className="btn btn-sm"
@@ -1439,7 +1506,7 @@ function Editor({ node }: { node: Node }) {
         </button>
       </header>
 
-      <div className={`board-canvas ${terminalSelected ? "terminal-selected" : ""}`} onDoubleClickCapture={onCanvasDoubleClick}>
+      <div className={`board-canvas ${terminalSelected ? "terminal-selected" : ""}`} onDoubleClickCapture={onCanvasDoubleClick} onDropCapture={onCanvasDrop}>
         <Excalidraw
           excalidrawAPI={setExcalidraw}
           theme={theme}
@@ -1485,6 +1552,26 @@ function Editor({ node }: { node: Node }) {
             if (f) void importDrawio(f);
           }}
         />
+        <input
+          ref={attachInput}
+          type="file"
+          hidden
+          multiple
+          data-testid="attach-input"
+          onChange={(e) => {
+            const files = [...(e.target.files ?? [])];
+            e.target.value = "";
+            void addAttachments(files);
+          }}
+        />
+        {viewing && (
+          <AttachmentViewer
+            a={viewing.a}
+            blob={viewing.blob}
+            onDownload={() => saveBlob(new Blob([viewing.blob], { type: "application/octet-stream" }), viewing.a.name)}
+            onClose={() => setViewing(null)}
+          />
+        )}
         {helpOpen && (
           <HelpDialog
             onClose={() => setHelpOpen(false)}

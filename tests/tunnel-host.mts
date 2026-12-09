@@ -281,7 +281,7 @@ const tPathOther = await px("GET", `/eb-proxy/req/${idA}`, { host: hostA });
 ok(tPathOther.status === 200 && tPathOther.body === page.body, "GET sur une route de relais : page de boot");
 const cfg = (await realFetch(`${BASE}/api/config`)).headers;
 const csp = (await realFetch(`${BASE}/api/config`)).headers.get("content-security-policy") ?? "";
-ok(csp.includes(`frame-src 'self' https: http://*.${DOMAIN}:*`), "CSP de l'origine principale : frame-src sur les sous-domaines des tunnels");
+ok(csp.includes(`frame-src 'self' blob: https: http://*.${DOMAIN}:*`), "CSP de l'origine principale : frame-src sur les sous-domaines des tunnels");
 ok((await (await realFetch(`${BASE}/api/config`)).json()).tunnelDomain === DOMAIN && (cfg.get("x-frame-options") ?? "") === "DENY", "/api/config annonce tunnelDomain");
 
 // ---- tickets, session cookie ------------------------------------------------------------------------------------

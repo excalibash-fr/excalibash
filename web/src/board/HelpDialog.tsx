@@ -125,6 +125,9 @@ export function HelpDialog({
             <li>
               <b>Un schéma draw.io</b> (.drawio) s'importe par le menu ☰ « Importer un schéma draw.io… », ou depuis l'accueil comme un nouveau tableau.
             </li>
+            <li>
+              <b>Joindre un fichier</b> (trombone en haut, ou glisse-le sur la maquette) : un PDF, une image ou un texte s'ouvre au double-clic ; les autres fichiers se téléchargent. Chiffré comme le reste du tableau, 15 Mo max.
+            </li>
             </ul>
           </section>
 

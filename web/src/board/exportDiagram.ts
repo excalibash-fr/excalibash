@@ -9,6 +9,7 @@ import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { cableEnds, cableOf } from "./cables.ts";
 import { labelRect } from "./CableOverlay.tsx";
 import { isWindow, nodeDataOf } from "./nodes.ts";
+import { attachmentOf } from "./attachments.ts";
 import { saveBlob } from "../download.ts";
 
 type El = ExcalidrawElement;
@@ -90,6 +91,26 @@ function nodeShapes(el: El, name: string): any[] {
   ]);
 }
 
+/** An attached file as a light box with its name (the file itself stays on the board). */
+function attachmentShapes(el: El, name: string): any[] {
+  return convertToExcalidrawElements([
+    {
+      type: "rectangle",
+      x: el.x,
+      y: el.y,
+      width: el.width,
+      height: el.height,
+      strokeColor: INK,
+      backgroundColor: PAPER,
+      fillStyle: "solid",
+      strokeWidth: 2,
+      roughness: 0,
+      roundness: { type: 3 },
+      label: { text: name, fontSize: 14, strokeColor: INK },
+    } as any,
+  ]);
+}
+
 /** The label of a cable end as a light box with its lines of monospace text. */
 function labelShapes(rect: { x: number; y: number; w: number; h: number; lines: string[] }): any[] {
   const text = convertToExcalidrawElements([
@@ -122,6 +143,11 @@ export function diagramShapes(elements: readonly El[], nameOf: (nodeId: string) 
   const labels: any[] = [];
   for (const el of elements) {
     if (isWindow(el)) continue;
+    const att = attachmentOf(el);
+    if (att) {
+      out.push(...attachmentShapes(el, att.name));
+      continue;
+    }
     if (nodeDataOf(el)) {
       out.push(...nodeShapes(el, nameOf(el.id)));
       continue;
