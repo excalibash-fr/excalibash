@@ -149,7 +149,7 @@ async function registerUI(page: Page, email: string, name: string, password: str
 
 async function loginUI(page: Page, email: string, password: string) {
   await page.goto("/login");
-  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Nom ou email").fill(email);
   await page.getByLabel("Mot de passe", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Se connecter" }).click();
 }

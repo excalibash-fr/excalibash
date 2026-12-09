@@ -7,6 +7,7 @@ import {
   destroySession,
   fakeSalt,
   findUserByEmail,
+  findUserForLogin,
   getUserRow,
   hashSecret,
   pickColor,
@@ -103,12 +104,12 @@ authApi.get("/status", (_req, res) => {
   res.json({ needsSetup: userCount() === 0, registrationOpen: registrationOpen() });
 });
 
-/** KDF salt for an email; unknown emails get a stable fake one. */
+/** KDF salt for an email or a name; unknown (or shared) ones get a stable fake one. */
 authApi.post("/prelogin", (req, res) => {
   limit(`pre:${req.ip}`, 30);
-  const email = str(req.body.email);
-  const row = findUserByEmail(email);
-  res.json({ salt: row ? row.kdf_salt : fakeSalt(email) });
+  const login = str(req.body.email);
+  const row = findUserForLogin(login);
+  res.json({ salt: row ? row.kdf_salt : fakeSalt(login.trim().toLowerCase()) });
 });
 
 type InviteRow = { token_hash: string; expires_at: number; used_by: string | null };
@@ -237,17 +238,20 @@ authApi.post("/resend", async (req, res) => {
 });
 
 authApi.post("/login", async (req, res) => {
-  const email = str(req.body.email);
+  // `email` is an email or a name: the account's email keys the limits and the lock, so trying
+  // both spellings of one account doesn't double the attempts.
+  const login = str(req.body.email);
+  const row = findUserForLogin(login);
+  const account = (row ? row.email : login.trim()).toLowerCase();
   limit(`login:${req.ip}`, 20);
-  limit(`login:${email.toLowerCase()}`, 8);
-  const keys = { account: email, ip: req.ip! };
+  limit(`login:${account}`, 8);
+  const keys = { account, ip: req.ip! };
   assertNotLocked("login", keys);
-  const row = findUserByEmail(email);
   const authKey = String(req.body.authKey ?? "");
   if (!row || !(await verifySecretAsync(authKey, row.auth_hash))) {
     if (!row) await burnVerifyAsync(authKey);
     await failed("login", keys, row ? { account: row.id } : {});
-    throw new HttpError(401, "Email ou mot de passe incorrect");
+    throw new HttpError(401, login.includes("@") ? "Email ou mot de passe incorrect" : "Nom ou mot de passe incorrect (si un autre compte porte le même nom, utilise ton email)");
   }
   succeeded("login", keys);
   if (!flags(row.id).email_verified) coded(403, "Vérifie ton email pour te connecter.", "EMAIL_NOT_VERIFIED");

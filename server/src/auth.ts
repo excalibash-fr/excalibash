@@ -142,6 +142,18 @@ export function findUserByEmail(email: string): UserRow | undefined {
   return db.prepare("SELECT * FROM users WHERE email = ?").get(email.trim()) as UserRow | undefined;
 }
 
+/**
+ * The account a login names: an email (with an "@"), or else a display name, case-insensitive. A name
+ * shared by several accounts identifies none of them: those log in with their email.
+ */
+export function findUserForLogin(login: string): UserRow | undefined {
+  const v = login.trim();
+  if (!v) return undefined;
+  if (v.includes("@")) return findUserByEmail(v);
+  const rows = db.prepare("SELECT * FROM users WHERE name = ? COLLATE NOCASE LIMIT 2").all(v) as UserRow[];
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
 export function getUserRow(id: string): UserRow | undefined {
   return db.prepare("SELECT * FROM users WHERE id = ?").get(id) as UserRow | undefined;
 }

@@ -2211,6 +2211,20 @@ if (process.env.UPDATE_V1_BIN && process.env.UPDATE_SIGN && process.env.UPDATE_K
   // Two accounts: Maxine (will be admin) and Nolan (plain user).
   let maxine = await register("maxine@test.local", "Maxine", "maxine-password-1", await invite());
   const nolan = await register("nolan@test.local", "Nolan", "nolan-password-1", await invite());
+  // Logging in with the display name instead of the email (case-insensitive).
+  {
+    const byName = await loginStep1("nOLAN", "nolan-password-1");
+    ok(byName.status === 200 && byName.body.user?.id === nolan.user.id, "connexion : le nom (sans casse) remplace l'email");
+    const wrong = await loginStep1("Nolan", "pas-le-bon-mdp-1");
+    ok(wrong.status === 401 && /^Nom ou mot de passe incorrect/.test(wrong.body.error), "connexion par nom : mauvais mot de passe refusé");
+    const ghost = await loginStep1("Personne-ici", "nolan-password-1");
+    ok(ghost.status === 401, "connexion par nom : nom inconnu refusé comme un mauvais mot de passe");
+    const twin = await register("nolan2@test.local", "NOLAN", "nolan-password-2", await invite());
+    const shared = await loginStep1("Nolan", "nolan-password-1");
+    ok(shared.status === 401, "connexion par nom : un nom porté par deux comptes ne connecte personne");
+    ok((await loginStep1("nolan@test.local", "nolan-password-1")).status === 200, "connexion par nom : l'email reste accepté");
+    await as(alice, () => api("DELETE", `/admin/users/${twin.user.id}`));
+  }
   await as(alice, () => api("PATCH", `/admin/users/${maxine.user.id}`, { isAdmin: true }));
   let maxPw = "maxine-password-1";
   const relog = async (u: U, password: string) => {

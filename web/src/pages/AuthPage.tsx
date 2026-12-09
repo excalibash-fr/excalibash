@@ -122,7 +122,10 @@ export function AuthPage({ mode }: { mode: Mode }) {
         navigate(next, { replace: true });
       }
     } catch (err) {
-      if (err instanceof ApiError && err.code === "EMAIL_NOT_VERIFIED") {
+      if (err instanceof ApiError && err.code === "EMAIL_NOT_VERIFIED" && !form.email.includes("@")) {
+        // The code goes to the email, which the screen needs: ask for it.
+        setError("Ton email n'est pas encore vérifié : connecte-toi cette fois avec ton email pour recevoir le code.");
+      } else if (err instanceof ApiError && err.code === "EMAIL_NOT_VERIFIED") {
         resendCode(form.email).catch(() => {});
         setVerifying({ email: form.email, password: form.password });
       } else if (err instanceof ApiError && err.code === "SUSPENDED") {
@@ -176,10 +179,17 @@ export function AuthPage({ mode }: { mode: Mode }) {
                 <input className="input" required autoComplete="name" {...field("name")} />
               </label>
             )}
-            <label className="field">
-              Email
-              <input className="input" type="email" required autoComplete="email" autoFocus {...field("email")} />
-            </label>
+            {mode === "login" ? (
+              <label className="field">
+                Nom ou email
+                <input className="input" required autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus {...field("email")} />
+              </label>
+            ) : (
+              <label className="field">
+                Email
+                <input className="input" type="email" required autoComplete="email" autoFocus {...field("email")} />
+              </label>
+            )}
             {mode === "recover" && (
               <label className="field">
                 Clé de récupération
