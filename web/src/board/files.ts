@@ -19,6 +19,8 @@ export async function renderPreview(elements: readonly any[], files: Record<stri
         return [{ ...e, type: "rectangle", link: null, backgroundColor: "#1e1e1e", fillStyle: "solid", strokeColor: "#3b82f6", strokeWidth: 2, roughness: 0, roundness: { type: 3 } }];
       if (e.customData?.webId)
         return [{ ...e, type: "rectangle", link: null, backgroundColor: "#ffffff", fillStyle: "solid", strokeColor: "#1e293b", strokeWidth: 2, roughness: 0, roundness: { type: 3 } }];
+      if (e.customData?.attachment)
+        return [{ ...e, type: "rectangle", link: null, backgroundColor: "#ffffff", fillStyle: "solid", strokeColor: "#1e293b", strokeWidth: 2, roughness: 0, roundness: { type: 3 } }];
       if (e.customData?.terminalId)
         return [{ ...e, type: "rectangle", link: null, backgroundColor: "#0b1020", fillStyle: "solid", strokeColor: "#1e293b", strokeWidth: 2, roughness: 0, roundness: { type: 3 } }];
       return [e];

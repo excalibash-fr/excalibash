@@ -597,6 +597,27 @@ try {
   // ---- 7. Broadcast, history, public link ----
   block("7. Diffusion de saisie, historique, lien public");
   await A.page.getByTitle(/^Masquer \(le notebook reste partagé/).click();
+  // Attached files: tiles on the board, opened in the viewer (text, PDF, images) or downloaded.
+  {
+    await A.page.getByTestId("attach-input").setInputFiles([
+      { name: "rapport.txt", mimeType: "text/plain", buffer: Buffer.from("piece-jointe-42\n<b>pas du html</b>\n") },
+      { name: "donnees.bin", mimeType: "application/octet-stream", buffer: Buffer.from([1, 2, 3, 4]) },
+    ]);
+    const tiles = A.page.getByTestId("attachment-tile");
+    await until("tuiles des fichiers joints", async () => (await tiles.count()) === 2);
+    ok((await tiles.allInnerTexts()).join(" ").includes("rapport.txt"), "joindre : les fichiers apparaissent en tuiles sur la maquette");
+    await tiles.filter({ hasText: "rapport.txt" }).dblclick({ force: true });
+    const viewer = A.page.getByTestId("attachment-viewer");
+    await until("visualiseur", async () => /piece-jointe-42/.test(await viewer.locator("pre").innerText().catch(() => "")), 15000);
+    ok((await viewer.locator("pre b").count()) === 0, "double-clic : le texte joint s'ouvre dans le visualiseur, en texte brut");
+    const dl = A.page.waitForEvent("download");
+    await viewer.getByRole("button", { name: "Télécharger" }).click();
+    ok((await dl).suggestedFilename() === "rapport.txt", "le visualiseur télécharge le fichier sous son nom");
+    await viewer.getByTitle("Fermer").click();
+    const dl2 = A.page.waitForEvent("download");
+    await tiles.filter({ hasText: "donnees.bin" }).dblclick({ force: true });
+    ok((await dl2).suggestedFilename() === "donnees.bin", "un fichier d'un autre type se télécharge au double-clic");
+  }
   await dockA.getByTitle("Nouveau shell sur cette machine").click();
   await until("deux terminaux", () => A.page.locator(".term:not(.code) .xterm").count().then((n) => n === 2), 30000);
   const termText = (n: number) => A.page.locator(".term:not(.code) .xterm").nth(n).locator(".xterm-rows").innerText();

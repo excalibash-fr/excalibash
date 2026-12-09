@@ -37,7 +37,8 @@ const CSP = [
   "connect-src 'self' https://libraries.excalidraw.com",
   "worker-src 'self' blob:",
   // Excalidraw's own embeds (YouTube, Figma…) are third-party iframes; web tunnels use the proxy origin.
-  "frame-src 'self' https: __PROXY__",
+  // Attached PDFs open in the viewer from a blob: URL (always typed application/pdf, see attachments.ts).
+  "frame-src 'self' blob: https: __PROXY__",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",
