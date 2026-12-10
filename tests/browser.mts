@@ -617,6 +617,14 @@ try {
     const dl2 = A.page.waitForEvent("download");
     await tiles.filter({ hasText: "donnees.bin" }).dblclick({ force: true });
     ok((await dl2).suggestedFilename() === "donnees.bin", "un fichier d'un autre type se télécharge au double-clic");
+    // Off the board again, so the later drawings (cable, rectangle) don't land on the tiles.
+    for (const name of ["rapport.txt", "donnees.bin"]) {
+      await tiles.filter({ hasText: name }).click({ force: true });
+      await A.page.waitForTimeout(250);
+      await A.page.keyboard.press("Delete");
+      await until(`tuile ${name} supprimée`, async () => (await tiles.filter({ hasText: name }).count()) === 0, 5000);
+    }
+    ok((await tiles.count()) === 0, "une tuile de fichier joint se supprime comme un élément du dessin");
   }
   await dockA.getByTitle("Nouveau shell sur cette machine").click();
   await until("deux terminaux", () => A.page.locator(".term:not(.code) .xterm").count().then((n) => n === 2), 30000);
