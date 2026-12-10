@@ -71,11 +71,18 @@ async function openKeyPair(pkcs8: Uint8Array, claimedPublicKey: string): Promise
   return { priv: await importPrivateKey(pkcs8), pub };
 }
 
-async function openPrivateKey(encPrivateKey: string, key: Parameters<typeof unbox>[0], userId: string, publicKey: string): Promise<KeyPair> {
-  return openKeyPair(await unbox(key, encPrivateKey, AAD.priv(userId)), publicKey);
-}
 
 export type Session = { user: User; keys: KeyPair };
+
+/**
+ * What logging in with the name needs, for this password: its own salt (so it can't be matched with the
+ * email's), proof and copy of the private key. One more key derivation, done where the password is known.
+ */
+async function nameLoginFields(password: string, userId: string, pkcs8: Uint8Array) {
+  const nameSalt = toB64(randomBytes(16));
+  const k = await deriveAccountKeys(password, nameSalt);
+  return { nameSalt, nameAuthKey: k.authKey, nameEncPrivateKey: await box(k.masterKey, pkcs8, AAD.priv(userId)) };
+}
 
 export type Registered = Session & { recoveryKey: string };
 /** Account created but the email is not verified yet: keys stay in memory until the code is accepted. */
@@ -109,6 +116,7 @@ export async function register(o: {
     encPrivateKey: await box(masterKey, kp.pkcs8, AAD.priv(id)),
     recoveryEncPrivateKey: await box(rec.recoveryEnc, kp.pkcs8, AAD.priv(id)),
     recoveryAuth: rec.recoveryAuth,
+    ...(await nameLoginFields(o.password, id, kp.pkcs8)),
   });
   const keys = { priv: await importPrivateKey(kp.pkcs8), pub: kp.pub };
   if (r.needsVerification || !r.user) return { needsVerification: true, email: o.email, keys, recoveryKey: formatRecoveryKey(recoveryRaw) };
@@ -140,8 +148,15 @@ export async function login(email: string, password: string): Promise<Session | 
   const { authKey, masterKey } = await deriveAccountKeys(password, salt);
   const r = await api.post<{ user?: User; keys?: { publicKey: string; encPrivateKey: string }; mfaRequired?: boolean; mfaToken?: string }>("/auth/login", { email, authKey });
   const open = async (r: { user: User; keys: { publicKey: string; encPrivateKey: string } }): Promise<Session> => {
-    const keys = await openPrivateKey(r.keys.encPrivateKey, masterKey, r.user.id, r.keys.publicKey);
+    const pkcs8 = await unbox(masterKey, r.keys.encPrivateKey, AAD.priv(r.user.id));
+    const keys = await openKeyPair(pkcs8, r.keys.publicKey);
     await storeKeys(r.user.id, keys);
+    // Accounts from before name login get it at their next login with the email (in the background).
+    if (email.includes("@") && !r.user.nameLogin) {
+      void nameLoginFields(password, r.user.id, pkcs8)
+        .then((f) => api.post("/auth/name-login", { authKey, ...f }))
+        .catch(() => {});
+    }
     return { user: r.user, keys };
   };
   if (r.mfaRequired) {
@@ -187,6 +202,7 @@ export async function recover(email: string, recoveryKey: string, newPassword: s
       salt,
       authKey,
       encPrivateKey: await box(masterKey, pkcs8, AAD.priv(r.userId)),
+      ...(await nameLoginFields(newPassword, r.userId, pkcs8)),
     });
     const keys = await openKeyPair(pkcs8, r.publicKey);
     await storeKeys(done.user.id, keys);
@@ -214,5 +230,6 @@ export async function changePassword(user: User, current: string, next: string):
     newSalt,
     newAuthKey: fresh.authKey,
     newEncPrivateKey: await box(fresh.masterKey, pkcs8, AAD.priv(user.id)),
+    ...(await nameLoginFields(next, user.id, pkcs8)),
   });
 }

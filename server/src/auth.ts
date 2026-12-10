@@ -15,6 +15,8 @@ export type User = {
   color: string;
   publicKey: string;
   mfaEnabled: boolean;
+  /** Logging in with the name is set up (see db.ts). */
+  nameLogin: boolean;
 };
 
 export type UserRow = {
@@ -36,6 +38,9 @@ export type UserRow = {
   color: string;
   findable_name: number;
   findable_email: number;
+  name_salt: string | null;
+  name_auth_hash: string | null;
+  name_enc_private_key: string | null;
   created_at: number;
 };
 
@@ -61,7 +66,7 @@ export function pickColor(n: number): string {
 }
 
 export function toUser(r: UserRow): User {
-  return { id: r.id, email: r.email, name: r.name, isAdmin: !!r.is_admin, color: r.color, publicKey: r.public_key, mfaEnabled: !!r.totp_enabled };
+  return { id: r.id, email: r.email, name: r.name, isAdmin: !!r.is_admin, color: r.color, publicKey: r.public_key, mfaEnabled: !!r.totp_enabled, nameLogin: !!r.name_auth_hash };
 }
 
 export function sha256(s: string): string {
@@ -140,6 +145,22 @@ export function userCount(): number {
 
 export function findUserByEmail(email: string): UserRow | undefined {
   return db.prepare("SELECT * FROM users WHERE email = ?").get(email.trim()) as UserRow | undefined;
+}
+
+/**
+ * The account a login names, and which credentials it uses: an email (with an "@"), or else a display name,
+ * case-insensitive, for accounts that set up name login (their own salt and proof, see db.ts). A name shared by
+ * several accounts identifies none of them: those log in with their email.
+ */
+export function findUserForLogin(login: string): { row: UserRow; byName: boolean } | undefined {
+  const v = login.trim();
+  if (!v) return undefined;
+  if (v.includes("@")) {
+    const row = findUserByEmail(v);
+    return row && { row, byName: false };
+  }
+  const rows = db.prepare("SELECT * FROM users WHERE name = ? COLLATE NOCASE LIMIT 2").all(v) as UserRow[];
+  return rows.length === 1 && rows[0].name_auth_hash && rows[0].name_salt && rows[0].name_enc_private_key ? { row: rows[0], byName: true } : undefined;
 }
 
 export function getUserRow(id: string): UserRow | undefined {
