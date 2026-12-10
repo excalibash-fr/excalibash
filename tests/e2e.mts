@@ -1859,12 +1859,13 @@ if (process.env.UPDATE_V1_BIN && process.env.UPDATE_SIGN && process.env.UPDATE_K
     const dirErr = await mf.saveMachineFile(client, ".", "x", { confirm: confirm(true) }).then(() => "", (e: any) => String(e.message));
     ok(exists === null && asked.join() === "exists" && dirErr !== "", "code : « enregistrer sous » sur un fichier existant demande confirmation ; un dossier est refusé");
 
-    // The server never saw the code.
+    // The server never saw the code. (Markers with characters base64 never makes: the database is full of
+    // random base64, where a bare word like "salut" turns up by chance about once in a hundred runs.)
     await until(() => upRows(D, cdocId) > 0);
     await nap(300);
     const codeDump = JSON.stringify(rw.prepare("SELECT * FROM board_docs").all()) + JSON.stringify(rw.prepare("SELECT * FROM board_doc_updates").all());
     const codeRaw = [DB, `${DB}-wal`].filter(existsSync).map((f) => readFileSync(f).toString("latin1")).join("");
-    ok(upRows(D, cdocId) > 0 && !codeDump.includes("salut") && !codeRaw.includes("salut") && !codeDump.includes("demo.py") && !codeRaw.includes("par Bob"), "code : aucun texte ni nom de fichier en clair dans la base");
+    ok(upRows(D, cdocId) > 0 && !codeDump.includes("print('salut')") && !codeRaw.includes("print('salut')") && !codeDump.includes("demo.py") && !codeRaw.includes("# par Bob"), "code : aucun texte ni nom de fichier en clair dans la base");
 
     // ---- Notebook: shared cells, ONE Jupyter kernel session on Alice's machine (real agent + real ipykernel) ----
     const nbId = sd.newDocId();

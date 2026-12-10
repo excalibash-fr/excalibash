@@ -1121,7 +1121,8 @@ function Editor({ node }: { node: Node }) {
     (e: React.DragEvent) => {
       const x = excalidrawRef.current;
       const files = [...(e.dataTransfer?.files ?? [])];
-      if (!x || !drawing || !files.length) return;
+      // Only drops on the canvas itself: a file dropped on a shell window goes to its machine.
+      if (!x || !drawing || !files.length || !(e.target instanceof HTMLCanvasElement)) return;
       if (files.every((f) => f.type.startsWith("image/") || /\.(excalidraw|excalidrawlib|json)$/i.test(f.name))) return;
       e.preventDefault();
       e.stopPropagation();
