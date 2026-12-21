@@ -146,7 +146,13 @@ Chaque dossier et chaque tableau a sa propre clé `K` et un `id` généré par l
   sous-arbre, re-chiffre noms, wraps, éléments, fichiers, aperçus et clés de terminaux, puis
   ré-émet les grants des membres restants. Le serveur applique le tout en une transaction et
   incrémente `key_epoch`. Les écritures portant un ancien epoch sont refusées.
-  - Les terminaux qui tournent sur les machines du propriétaire reçoivent une nouvelle clé (`rekey`).
+  - Les terminaux qui tournent sur les machines du propriétaire reçoivent une nouvelle clé (`rekey`). La cible
+    d'une session distante ou d'un tunnel est relue dans `keyForAgent` (scellé sous `machineAuth`), jamais dans le
+    libellé. Une session dont la clé côté agent et la clé côté tableau diffèrent est fermée : le serveur ne peut pas
+    faire passer un shell d'un autre tableau pour un de celui-ci.
+  - Un agent absent pendant la rotation reçoit la clé actuelle de chaque session dès qu'il se reconnecte.
+  - La nouvelle clé de l'élément n'est chiffrée sous celle du dossier parent que si ce dossier ouvrait déjà
+    l'élément : un faux dossier annoncé par le serveur ne reçoit rien. La copie d'un tableau suit la même règle.
   - Les autres terminaux du sous-arbre sont fermés : le propriétaire ne peut pas authentifier la
     clé d'une machine qui ne lui appartient pas.
   - Ce qui ne se déchiffre pas avec les anciennes clés (élément, fichier, aperçu, nom, wrap, partie
@@ -527,8 +533,10 @@ Ouvrir un shell, un tunnel ou une sonde exige `machineAuth` : partager une machi
   - Le lien n'est **créé que sur une action du propriétaire** (ouvrir une session). Ni une icône (donnée du tableau que
     tout éditeur peut écrire), ni la liste des sessions (fournie par le serveur), ni une session ouverte par quelqu'un
     à qui la machine est partagée directement ne suffisent : personne ne peut faire remettre la machine aux membres
-    d'un tableau à la place du propriétaire. Après une rotation des clés, le navigateur ne recrée que les liens qu'il
-    avait créés lui-même (mémorisés localement).
+    d'un tableau à la place du propriétaire. Le navigateur ne réécrit un lien absent ou illisible
+    que s'il l'avait créé lui-même, sous la même clé de tableau (il en mémorise localement une empreinte). Après une
+    rotation, il ne le recrée donc que s'il a fait cette rotation lui-même ; sinon, le propriétaire de la machine
+    rouvre une session pour la lier de nouveau.
   - Le lien est retiré quand la machine n'a plus de session sur le tableau.
   - Le serveur n'accepte un lien que du propriétaire, éditeur du tableau, avec l'option activée, hors corbeille ; il ne
     le sert qu'aux éditeurs, et plus du tout si le propriétaire perd ses droits d'édition ou si le tableau part à la corbeille.
@@ -795,8 +803,8 @@ cookie ne transportent aucun contenu, seulement « ce compte peut joindre ce tun
   propriétaire de la machine. Avec le partage via les tableaux, ils peuvent aussi ouvrir de nouvelles
   sessions sur les machines liées au tableau. Les lecteurs ont les clés : la lecture seule est appliquée par le
   serveur, pas par la cryptographie.
-- **Suppression d'un compte par un admin** : elle ne déclenche pas de rotation sur les dossiers que
-  ce compte partageait.
+- **Suppression d'un compte** : elle ferme les terminaux et les tunnels que ce compte avait ouverts, y compris
+  sur les machines et les tableaux des autres. Elle ne déclenche pas de rotation sur les dossiers auxquels il avait accès.
 - **Sites tunnelisés sur une même origine** : tous les tunnels d'un navigateur partagent l'origine
   proxy, où le Service Worker garde leurs clés. Elles y sont des `CryptoKey` non extractibles, et
   Excalibash les transmet déjà sous cette forme à la page de démarrage du tunnel (jamais leurs octets) :

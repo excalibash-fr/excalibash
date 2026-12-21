@@ -87,4 +87,6 @@ node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/bo
 TS_TRANSFORM=--experimental-transform-types
 node --disable-warning=ExperimentalWarning $TS_TRANSFORM -e '' 2>/dev/null || TS_TRANSFORM=--experimental-strip-types
 node --disable-warning=ExperimentalWarning $TS_TRANSFORM web/src/board/notebook.test.ts
+# Accès aux shells quand les droits changent (retrait, compte supprimé, agent absent, serveur menteur) : serveur à part.
+npx --yes tsx@4 tests/shell-access.mts
 TLS_PORT=${TLS_PORT:-6791} TLS_PROXY_PORT=${TLS_PROXY_PORT:-6792} node --disable-warning=ExperimentalWarning tests/tls.mts

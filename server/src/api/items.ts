@@ -423,6 +423,7 @@ itemsApi.get("/items/:id/rotation", (req, res) => {
       machineId: t.machineId,
       machineOwnerId: t.machineOwnerId,
       keyForBoard: t.keyForBoard,
+      keyForAgent: t.keyForAgent,
       encLabel: t.encLabel,
     })),
     webs: tunnelsOfBoards(boards).map((t) => ({
@@ -431,6 +432,7 @@ itemsApi.get("/items/:id/rotation", (req, res) => {
       machineId: t.machineId,
       machineOwnerId: t.machineOwnerId,
       keyForBoard: t.keyForBoard,
+      keyForAgent: t.keyForAgent,
       encLabel: t.encLabel,
     })),
     grants: db

@@ -14,6 +14,7 @@ import {
   randomBytes,
   randomId,
   seal,
+  sha256Hex,
   symKey,
   toB64,
   unbox,
@@ -225,18 +226,31 @@ export async function setShareBoards(id: string, on: boolean) {
   await api.patch(`/machines/${id}`, { shareBoards: on });
 }
 
-// The links this browser created on purpose (the owner opened a shell or a site): only those are
-// ever re-created. The session lists come from the server, which must not decide on its own to
-// have our machine handed to a board's editors.
+// The links this browser created on purpose (the owner opened a shell or a site), by machine id, each
+// with a hash of the board key it was made under: only those are ever re-created, and only under that
+// key. The session lists and the board's key grant come from the server, which must not decide on its
+// own to have our machine handed to a board's editors, nor to itself through a key of its choosing.
 const LINKED = (boardId: string) => `eb-machine-links:${boardId}`;
-function linkedHere(boardId: string): Set<string> {
+const boardKeyHash = (key: SymKey) => sha256Hex(key.raw);
+function linkedHere(boardId: string): Map<string, string> {
   const v = readJson<unknown>(LINKED(boardId));
-  return new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+  // Former format, a list of ids: the key is unknown until a link proves it (syncBoardLinks).
+  if (Array.isArray(v)) return new Map(v.filter((x) => typeof x === "string").map((x) => [x, ""]));
+  return new Map(v && typeof v === "object" ? Object.entries(v).filter((e): e is [string, string] => typeof e[1] === "string") : []);
 }
-function setLinkedHere(boardId: string, ids: Set<string>) {
+function setLinkedHere(boardId: string, links: Map<string, string>) {
   // In private mode the links are just not restored after a key rotation.
-  if (ids.size) writeStorage(LINKED(boardId), JSON.stringify([...ids]));
+  if (links.size) writeStorage(LINKED(boardId), JSON.stringify(Object.fromEntries(links)));
   else removeStorage(LINKED(boardId));
+}
+
+/** This browser just rotated the keys of a board itself: the links it had made there may follow. */
+export async function rekeyLinkedHere(boardId: string, oldKey: SymKey, newKey: SymKey) {
+  const links = linkedHere(boardId);
+  if (!links.size) return;
+  const [from, to] = [await boardKeyHash(oldKey), await boardKeyHash(newKey)];
+  for (const [id, hash] of links) if (hash === from) links.set(id, to);
+  setLinkedHere(boardId, links);
 }
 
 const putLink = async (board: { id: string; key: SymKey }, m: Machine) =>
@@ -246,18 +260,20 @@ const putLink = async (board: { id: string; key: SymKey }, m: Machine) =>
 export async function linkMachine(board: { id: string; key: SymKey }, m: Machine) {
   if (m.access !== "owner" || !m.shareBoards) return;
   await putLink(board, m);
-  setLinkedHere(board.id, linkedHere(board.id).add(m.id));
+  setLinkedHere(board.id, linkedHere(board.id).set(m.id, await boardKeyHash(board.key)));
 }
 
 /**
  * Keeps the board links of our machines in step with a board we can edit. A link is removed once
- * its machine has no shell or site here any more (`used`), refreshed when the machine was renamed,
- * and re-created (after a key rotation dropped it) only if this browser had linked it itself.
+ * its machine has no shell or site here any more (`used`), and refreshed when the machine was renamed.
+ * A missing or unreadable one is only written again if this browser made it itself, under this very
+ * board key (or rotated that key itself): the server alone can't get our machine key that way.
  */
 export async function syncBoardLinks(keys: KeyPair, board: { id: string; key: SymKey }, used: Set<string>) {
   const mine = (await listMachines(keys)).filter((m) => m.access === "owner");
   const { links } = await api.get<{ links: RawSharedMachine[] }>(`/machines/links?board=${encodeURIComponent(board.id)}`);
   const linked = linkedHere(board.id);
+  const hash = await boardKeyHash(board.key);
   for (const m of mine) {
     const link = links.find((l) => l.id === m.id);
     if (link && !used.has(m.id)) {
@@ -265,8 +281,12 @@ export async function syncBoardLinks(keys: KeyPair, board: { id: string; key: Sy
       linked.delete(m.id);
     } else if (link && m.shareBoards) {
       const cur = await unboxJson<MachineKeys>(board.key, link.key, AAD.machineLink(board.id, m.id)).catch(() => null);
-      if (cur?.name !== m.name || cur.auth !== toB64(m.auth.raw)) await putLink(board, m);
-    } else if (!link && m.shareBoards && used.has(m.id) && linked.has(m.id)) {
+      if (cur?.auth === toB64(m.auth.raw)) {
+        // The holders of this board key already have the machine's: a refresh tells them nothing new.
+        if (linked.has(m.id)) linked.set(m.id, hash);
+        if (cur.name !== m.name) await putLink(board, m);
+      } else if (linked.get(m.id) === hash) await putLink(board, m);
+    } else if (!link && m.shareBoards && used.has(m.id) && linked.get(m.id) === hash) {
       await putLink(board, m);
     } else if (!link && !used.has(m.id)) {
       linked.delete(m.id);

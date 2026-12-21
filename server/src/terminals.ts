@@ -64,6 +64,9 @@ type TermRow = {
   enc_label: string;
 };
 
+// Sessions whose author's account was deleted while an older version left them running: nobody answers
+// for them any more. Their agents are told to close them when they say hello.
+db.prepare("DELETE FROM terminals WHERE created_by IS NULL").run();
 for (const r of db.prepare("SELECT * FROM terminals").all() as TermRow[]) {
   terms.set(r.id, {
     id: r.id,
@@ -303,8 +306,9 @@ export function rekeyTerminal(id: string, keyForBoard: string, keyForAgent: stri
   if (t.status !== "exited") sendAgent(t.machineId, { t: "rekey", id, key: keyForAgent });
 }
 
-export function terminalsOfBoards(boardIds: Set<string>): TerminalInfo[] {
-  return [...terms.values()].filter((t) => boardIds.has(t.boardId)).map(info);
+/** `keyForAgent` (sealed under the machine auth key): a rotation reads the target back from it. */
+export function terminalsOfBoards(boardIds: Set<string>): (TerminalInfo & { keyForAgent: string })[] {
+  return [...terms.values()].filter((t) => boardIds.has(t.boardId)).map((t) => ({ ...info(t), keyForAgent: t.keyForAgent }));
 }
 
 export function activeTerminalCount(boardId: string): number {
@@ -313,15 +317,21 @@ export function activeTerminalCount(boardId: string): number {
   return n;
 }
 
+function dropTerminalsWhere(pred: (t: Term) => boolean): void {
+  for (const t of [...terms.values()].filter(pred)) {
+    dropTerminals([t.id]);
+    broadcastToBoard(t.boardId, { t: "term.gone", id: t.id });
+  }
+}
+
 /** Kills and forgets the terminals of a machine that match (access to the machine withdrawn). */
 export function dropMachineTerminalsWhere(machineId: string, pred: (t: { boardId: string; createdBy: string | null }) => boolean): void {
-  const ids: string[] = [];
-  for (const t of terms.values()) if (t.machineId === machineId && pred(t)) ids.push(t.id);
-  for (const id of ids) {
-    const t = terms.get(id)!;
-    dropTerminals([id]);
-    broadcastToBoard(t.boardId, { t: "term.gone", id });
-  }
+  dropTerminalsWhere((t) => t.machineId === machineId && pred(t));
+}
+
+/** Kills and forgets the terminals someone opened, on any machine (account deleted). */
+export function dropUserTerminals(userId: string): void {
+  dropTerminalsWhere((t) => t.createdBy === userId);
 }
 
 /** Disconnects a deleted machine and forgets its terminals. */
@@ -470,6 +480,8 @@ function onHello(machineId: string, msg: any): void {
     if (t.machineId !== machineId || t.status === "exited") continue;
     if (alive.has(t.id)) {
       t.status = "running";
+      // The keys may have been rotated while it was away (the agent ignores a key it already uses).
+      sendAgent(machineId, { t: "rekey", id: t.id, key: t.keyForAgent });
       sendAgent(machineId, { t: "resize", id: t.id, cols: t.cols, rows: t.rows });
     } else if (t.status === "starting") {
       openOnAgent(t);

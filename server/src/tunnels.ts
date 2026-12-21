@@ -24,6 +24,8 @@ export type TunnelInfo = Omit<Tunnel, "keyForAgent"> & { machineOwnerId: string 
 const tunnels = new Map<string, Tunnel>();
 
 type Row = { id: string; board_id: string; machine_id: string; created_by: string | null; key_for_board: string; key_for_agent: string; enc_label: string };
+// Their author's account is gone (see terminals.ts).
+db.prepare("DELETE FROM tunnels WHERE created_by IS NULL").run();
 for (const r of db.prepare("SELECT * FROM tunnels").all() as Row[]) {
   tunnels.set(r.id, {
     id: r.id,
@@ -48,8 +50,9 @@ export function listBoardTunnels(boardId: string): TunnelInfo[] {
   return [...tunnels.values()].filter((t) => t.boardId === boardId).map(info);
 }
 
-export function tunnelsOfBoards(boardIds: Set<string>): TunnelInfo[] {
-  return [...tunnels.values()].filter((t) => boardIds.has(t.boardId)).map(info);
+/** `keyForAgent` (sealed under the machine auth key): a rotation reads the target back from it. */
+export function tunnelsOfBoards(boardIds: Set<string>): (TunnelInfo & { keyForAgent: string })[] {
+  return [...tunnels.values()].filter((t) => boardIds.has(t.boardId)).map((t) => ({ ...info(t), keyForAgent: t.keyForAgent }));
 }
 
 export function tunnelExists(id: string): boolean {
@@ -102,6 +105,11 @@ export function dropMachineTunnels(machineId: string): void {
 /** Closes the tunnels of a machine that match (access to the machine withdrawn). */
 export function dropMachineTunnelsWhere(machineId: string, pred: (t: { boardId: string; createdBy: string | null }) => boolean): void {
   dropTunnels([...tunnels.values()].filter((t) => t.machineId === machineId && pred(t)).map((t) => t.id));
+}
+
+/** Closes the tunnels someone opened, on any machine (account deleted). */
+export function dropUserTunnels(userId: string): void {
+  dropTunnels([...tunnels.values()].filter((t) => t.createdBy === userId).map((t) => t.id));
 }
 
 /** New keys after a rotation; the agent switches over and old keys stop working. */

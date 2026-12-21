@@ -63,7 +63,7 @@ export function closeLostSessions(machineId: string) {
   const m = getMachine(machineId);
   if (!m) return;
   const lost = (t: { boardId: string; createdBy: string | null }) =>
-    !!t.createdBy && (!machineAccess(t.createdBy, m, t.boardId) || !atLeast(roleOn(t.createdBy, t.boardId), "editor"));
+    !t.createdBy || !machineAccess(t.createdBy, m, t.boardId) || !atLeast(roleOn(t.createdBy, t.boardId), "editor");
   dropMachineTerminalsWhere(m.id, lost);
   dropMachineTunnelsWhere(m.id, lost);
 }

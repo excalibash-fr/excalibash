@@ -5,8 +5,8 @@ import { getUserRow, requireAdmin, requireUser, sha256 } from "../auth.ts";
 import { config } from "../config.ts";
 import { rooms } from "../hub.ts";
 import { subtree, type ItemRow } from "../access.ts";
-import { disconnectUserMachines, dropBoardTerminals, dropMachine, isMachineOnline } from "../terminals.ts";
-import { dropBoardTunnels, dropMachineTunnels } from "../tunnels.ts";
+import { disconnectUserMachines, dropBoardTerminals, dropMachine, dropUserTerminals, isMachineOnline } from "../terminals.ts";
+import { dropBoardTunnels, dropMachineTunnels, dropUserTunnels } from "../tunnels.ts";
 import { evictRoom, kickUser } from "../rooms.ts";
 import { dropUserTunnelSessions } from "../tunnelSessions.ts";
 import { HttpError, pid, publicUrl, str } from "../http.ts";
@@ -208,10 +208,15 @@ adminApi.post("/users/:id/mfa-reset", (req, res) => {
   res.json({ ok: true });
 });
 
-/** Removes a user and everything they own, closing live rooms, terminals and tunnels first. */
+/**
+ * Removes a user and everything they own, closing live rooms, terminals and tunnels first: also those
+ * they opened on other people's boards and machines, which nobody would answer for any more.
+ */
 export function purgeUser(id: string): void {
   kickUser(id, 4403, "compte supprimé");
   dropUserTunnelSessions(id);
+  dropUserTerminals(id);
+  dropUserTunnels(id);
   const roots = db.prepare("SELECT * FROM items WHERE owner_id = ? AND parent_id IS NULL").all(id) as ItemRow[];
   for (const root of roots) {
     for (const i of subtree(root.id)) {

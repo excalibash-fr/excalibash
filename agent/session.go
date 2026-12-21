@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"encoding/json"
 	"errors"
@@ -288,7 +289,8 @@ func (m *manager) pump(s *session) {
 	m.emitExit(s, code)
 }
 
-// rekey switches a session to a new terminal key; output restarts in a new gen.
+// rekey switches a session to a new terminal key; output restarts in a new gen. The server repeats
+// the current key at every reconnection, in case it changed meanwhile: the same key changes nothing.
 func (m *manager) rekey(msg message) {
 	// A remote session keeps its target: only the key is taken from the new payload.
 	key, _, err := m.openKey(msg.ID, msg.Key)
@@ -298,7 +300,7 @@ func (m *manager) rekey(msg message) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if s := m.sessions[msg.ID]; s != nil {
+	if s := m.sessions[msg.ID]; s != nil && !bytes.Equal(s.key, key) {
 		s.key, s.gen, s.seq = key, randomID(6), 0
 		s.senders = map[string]*sender{}
 		m.sendOutput(s, nil)
