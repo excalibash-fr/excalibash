@@ -8,6 +8,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const openNonblock = 0
+
 // procGroup is a started command and every process it spawns: a job object here, closed (and
 // so killed) with the agent even if the agent crashes.
 type procGroup struct {

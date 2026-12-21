@@ -55,7 +55,7 @@ func TestWebTunnelHostHeader(t *testing.T) {
 	if tn == nil {
 		t.Fatal("tunnel with a valid hostHeader refused")
 	}
-	if res := w.forward(tn, httpReq{M: "GET", P: "/", H: map[string][]string{"Host": {"evil.example"}}}); res.S != 200 {
+	if res := w.forward(tn, httpReq{M: "GET", P: "/", H: map[string][]string{"Host": {"evil.example"}}}, new(int64)); res.S != 200 {
 		t.Fatalf("status %d", res.S)
 	}
 	mu.Lock()
@@ -93,11 +93,11 @@ func TestWebTunnelLegacyTLS(t *testing.T) {
 	rand.Read(auth)
 	w := newWebHub(auth)
 	modern := openTunnel(t, w, auth, "m", map[string]any{"url": site.URL, "insecure": true})
-	if res := w.forward(modern, httpReq{M: "GET", P: "/"}); res.S != 502 {
+	if res := w.forward(modern, httpReq{M: "GET", P: "/"}, new(int64)); res.S != 502 {
 		t.Fatalf("TLS 1.0 accepted without legacyTls (%d)", res.S)
 	}
 	legacy := openTunnel(t, w, auth, "l", map[string]any{"url": site.URL, "insecure": true, "legacyTls": true})
-	if res := w.forward(legacy, httpReq{M: "GET", P: "/"}); res.S != 200 {
+	if res := w.forward(legacy, httpReq{M: "GET", P: "/"}, new(int64)); res.S != 200 {
 		b, _ := b64.DecodeString(res.B)
 		t.Fatalf("legacyTls: %d %s", res.S, b)
 	}
@@ -176,7 +176,7 @@ func TestUnderTarget(t *testing.T) {
 		{"/app", "/a//b/./c", "/app/a//b/./c"},
 		{"/app", "/a/b/..", "/app/a/"},
 	} {
-		if got := underTarget(c.prefix, c.p); got != c.want {
+		if got, _ := underTarget(c.prefix, c.p); got != c.want {
 			t.Errorf("underTarget(%q, %q) = %q, want %q", c.prefix, c.p, got, c.want)
 		}
 	}

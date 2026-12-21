@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -146,10 +147,10 @@ type remote struct {
 	ended  chan struct{}
 	code   int
 
-	mu       sync.Mutex
-	cols     uint16
-	rows     uint16
-	onResize func(cols, rows uint16)
+	mu      sync.Mutex
+	cols    uint16
+	rows    uint16
+	resized chan struct{} // the size changed since it was last sent
 }
 
 func startRemote(t target, cols, rows uint16) *remote {
@@ -157,7 +158,7 @@ func startRemote(t target, cols, rows uint16) *remote {
 	pr, pw := io.Pipe()
 	r := &remote{
 		t: t, out: pr, outW: pw, in: newInputQueue(), ctx: ctx, cancel: cancel,
-		ended: make(chan struct{}), cols: cols, rows: rows,
+		ended: make(chan struct{}), cols: cols, rows: rows, resized: make(chan struct{}, 1),
 	}
 	go func() {
 		if !t.silent() { // these streams carry their protocol only
@@ -229,13 +230,14 @@ func (r *remote) describe() string {
 	return r.t.Kind + " " + r.t.userAddr() + r.t.viaText()
 }
 
+// resize only notes the new size: sending it can block for as long as the other end wants.
 func (r *remote) resize(cols, rows uint16) {
 	r.mu.Lock()
 	r.cols, r.rows = cols, rows
-	fn := r.onResize
 	r.mu.Unlock()
-	if fn != nil {
-		fn(cols, rows)
+	select {
+	case r.resized <- struct{}{}:
+	default:
 	}
 }
 
@@ -245,11 +247,18 @@ func (r *remote) size() (cols, rows uint16) {
 	return r.cols, r.rows
 }
 
-// setResize installs the handler for later resizes once the connection can carry them.
+// setResize sends later resizes with fn, once the connection can carry them.
 func (r *remote) setResize(fn func(cols, rows uint16)) {
-	r.mu.Lock()
-	r.onResize = fn
-	r.mu.Unlock()
+	go func() {
+		for {
+			select {
+			case <-r.resized:
+				fn(r.size())
+			case <-r.ctx.Done():
+				return
+			}
+		}
+	}()
 }
 
 // printf writes a message in the terminal. A VNC stream is read by the browser's VNC client,
@@ -265,6 +274,19 @@ func (r *remote) printf(format string, args ...any) {
 var ansiSeq = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 
 func stripANSI(s string) string { return ansiSeq.ReplaceAllString(s, "") }
+
+// plainText is text chosen by the other end, safe to show between our own messages: no control
+// character (it could erase or rewrite what we said) but line breaks, each line starting with label.
+func plainText(s, label string) string {
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	s = strings.Map(func(c rune) rune {
+		if c != '\n' && (unicode.IsControl(c) || unicode.Is(unicode.Cf, c)) {
+			return -1
+		}
+		return c
+	}, s)
+	return label + strings.ReplaceAll(s, "\n", "\r\n"+label)
+}
 
 // dial opens the connection to the target, through the jump hosts if any. Everything it opens
 // is closed as soon as the session ends or is killed.
@@ -292,7 +314,7 @@ func (r *remote) dial() (net.Conn, bool) {
 		cancel()
 		if err != nil {
 			if r.ctx.Err() == nil {
-				r.printf("%s ne peut pas joindre %s : %v\r\n", h.Host, next, err)
+				r.printf("%s ne peut pas joindre %s : %v\r\n", h.Host, next, plainText(err.Error(), ""))
 			}
 			return nil, false
 		}

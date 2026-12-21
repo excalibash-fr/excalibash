@@ -337,7 +337,7 @@ func (u *updater) handle(msg message, out *outbox) {
 	if !ok || msg.Rid == "" || len(msg.Rid) > 64 {
 		return
 	}
-	if !tsInWindow(ts) {
+	if !tsFresh(ts) {
 		debugf("update %s: timestamp out of window", msg.Rid)
 		return
 	}

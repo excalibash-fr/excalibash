@@ -135,7 +135,7 @@ func (r *remote) sshClient(conn net.Conn, t target) (*ssh.Client, bool) {
 func (r *remote) sshShell(client *ssh.Client) int {
 	sess, err := client.NewSession()
 	if err != nil {
-		r.printf("Ouverture de session SSH refusée : %v\r\n", err)
+		r.printf("Ouverture de session SSH refusée : %s\r\n", plainText(err.Error(), ""))
 		return 1
 	}
 	defer sess.Close()
@@ -179,7 +179,7 @@ func (r *remote) sshShell(client *ssh.Client) int {
 }
 
 func (r *remote) sshError(t target, err error) {
-	msg := err.Error()
+	msg := plainText(err.Error(), "")
 	switch {
 	case errors.Is(err, errHostKey):
 		// already explained in the terminal
@@ -234,18 +234,19 @@ func (r *remote) authMethods(t target, user string, aborted *bool) []ssh.AuthMet
 		if len(questions) > 0 {
 			refused()
 		}
+		// Through jump hosts, every line says which host wrote it: a password must not go to the wrong one.
+		label := ""
+		if len(r.t.Via) > 0 {
+			label = "[" + t.Host + "] "
+		}
 		for _, s := range []string{name, instruction} {
 			if s != "" {
-				r.printf("%s\r\n", strings.ReplaceAll(s, "\n", "\r\n"))
+				r.printf("%s\r\n", plainText(s, label))
 			}
 		}
 		answers := make([]string, len(questions))
 		for i, q := range questions {
-			// Through jump hosts, say which host asks: a password must not go to the wrong one.
-			if len(r.t.Via) > 0 {
-				r.printf("[%s] ", t.Host)
-			}
-			r.printf("%s", q)
+			r.printf("%s", plainText(q, label))
 			a, err := read(echos[i])
 			if err != nil {
 				return nil, err

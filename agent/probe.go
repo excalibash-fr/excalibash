@@ -51,7 +51,7 @@ func (p *probeHub) handle(msg message, out *outbox) {
 	if !ok || msg.Rid == "" || len(msg.Rid) > 64 {
 		return
 	}
-	if !tsInWindow(ts) {
+	if !tsFresh(ts) {
 		debugf("probe %s: timestamp out of window", msg.Rid)
 		return
 	}
@@ -178,6 +178,7 @@ func ping(addr netip.Addr) probeResult {
 	defer cancel()
 	name, args := pingArgs(addr)
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = childEnv()
 	start := time.Now()
 	outb, err := cmd.Output()
 	if err != nil {

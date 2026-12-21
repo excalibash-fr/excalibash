@@ -7,6 +7,8 @@ import (
 	"syscall"
 )
 
+const openNonblock = syscall.O_NONBLOCK
+
 // procGroup is a started command and every process it spawns: a process group here.
 type procGroup struct{ pid int }
 

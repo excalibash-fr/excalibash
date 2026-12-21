@@ -93,6 +93,15 @@ func parseTs(raw json.RawMessage) (int64, bool) {
 	return ts, err == nil
 }
 
+// startedAt is when this process began accepting requests (zero in tests).
+var startedAt time.Time
+
+// tsFresh is tsInWindow for requests served once per id: the ids are forgotten when the agent
+// restarts, so what was sealed before (give or take a small clock difference) is refused.
+func tsFresh(ts int64) bool {
+	return tsInWindow(ts) && time.UnixMilli(ts).After(startedAt.Add(-2*time.Second))
+}
+
 // tsInWindow reports whether a millisecond timestamp lies within ±inputMaxSkew of now.
 func tsInWindow(ts int64) bool {
 	skew := time.Since(time.UnixMilli(ts))

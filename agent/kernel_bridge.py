@@ -119,13 +119,22 @@ class Bridge:
         os.chmod(self.rundir, 0o700)
 
     # ---- kernel lifecycle -------------------------------------------------------------
+    @staticmethod
+    def transport(cf):
+        """Sockets in our private folder rather than TCP ports: Jupyter does not encrypt what a kernel
+        prints, and any account of the machine can connect to a local port and read it."""
+        # A Unix socket path is limited to about 100 bytes; Windows has none here.
+        if sys.platform == "win32" or len(os.fsencode(cf)) > 85:
+            return {}
+        return {"transport": "ipc"}
+
     def start(self):
         emit({"ev": "status", "state": "starting"})
         # ipykernel exits by itself when its parent (this process) disappears.
         os.environ["JPY_PARENT_PID"] = str(os.getpid())
         cf = os.path.join(self.rundir, "kernel.json")
         try:
-            self.km = KernelManager(kernel_name=self.kernel, connection_file=cf)
+            self.km = KernelManager(kernel_name=self.kernel, connection_file=cf, **self.transport(cf))
             kw = {"cwd": self.cwd}
             hook = _death_signal_hook()
             if hook is not None:

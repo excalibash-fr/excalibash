@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 var version = "dev"
@@ -146,6 +147,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	startedAt = time.Now()
 	mgr := newManagerWithAuth(auth)
 	if err := mgr.update.configure(endpoint, *insecure, pin); err != nil {
 		log.Fatalf("invalid --server: %v", err)

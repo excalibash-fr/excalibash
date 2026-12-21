@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,9 +26,15 @@ import (
 const (
 	maxHTTPBody = 48 << 20
 	httpTimeout = 60 * time.Second
-	// maxInflight bounds concurrent forwarded requests per agent (goroutines and buffered bodies).
-	maxInflight = 32
+	// Concurrent forwarded requests, per agent and per tunnel: one site can't take every place.
+	maxInflight       = 128
+	maxTunnelInflight = 32
+	// maxWebBuffered bounds the response bodies held at once by the agent, all tunnels together (each
+	// byte costs several while it is encoded and sealed).
+	maxWebBuffered = 96 << 20
 )
+
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 type tunnel struct {
 	key      []byte
@@ -38,6 +46,7 @@ type tunnel struct {
 	legacyTLS bool
 	// transport is shared by all requests of this tunnel (keep-alive reuse) and closed with it.
 	transport *http.Transport
+	inflight  atomic.Int32
 }
 
 var validHostHeader = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$`) // mirrors web/src/validators.ts
@@ -82,6 +91,7 @@ type webHub struct {
 	// nonces holds the ids of HTTP requests and WebSocket opens seen recently, against replays.
 	nonces   *nonceSet
 	inflight chan struct{}
+	buffered atomic.Int64
 	socks    map[string]*wsSock // tunnel id + "/" + socket id
 }
 
@@ -98,7 +108,7 @@ func (w *webHub) open(msg message) {
 	}
 	pt, err := unbox(w.auth, data, "eb:web:"+msg.ID)
 	if err != nil {
-		log.Printf("web %s: invalid tunnel key", msg.ID)
+		log.Printf("web %q: invalid tunnel key", msg.ID)
 		return
 	}
 	var spec struct {
@@ -115,7 +125,7 @@ func (w *webHub) open(msg message) {
 	target, err2 := url.Parse(spec.URL)
 	if err != nil || err2 != nil || len(key) != keyLen || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" ||
 		!hostHeaderOK(spec.HostHeader) {
-		log.Printf("web %s: invalid tunnel spec", msg.ID)
+		log.Printf("web %q: invalid tunnel spec", msg.ID)
 		return
 	}
 	t := &tunnel{key: key, target: target, insecure: spec.Insecure, hostHeader: spec.HostHeader, legacyTLS: spec.LegacyTLS}
@@ -134,7 +144,7 @@ func (w *webHub) open(msg message) {
 	if old != nil {
 		old.transport.CloseIdleConnections()
 	}
-	log.Printf("web %s: tunnel to %s", msg.ID, target.Redacted())
+	log.Printf("web %q: tunnel to %s", msg.ID, target.Redacted())
 }
 
 func (w *webHub) close(id string) {
@@ -172,7 +182,7 @@ func (w *webHub) request(msg message, out *outbox) {
 	if !ok || msg.Rid == "" || len(msg.Rid) > 64 {
 		return
 	}
-	if !tsInWindow(ts) {
+	if !tsFresh(ts) {
 		debugf("http %s: timestamp out of window", msg.ID)
 		return
 	}
@@ -198,12 +208,20 @@ func (w *webHub) request(msg message, out *outbox) {
 	if !w.nonces.claim(nonce) {
 		return
 	}
+	// Too many requests in flight: answer with an authenticated 503 instead of queueing.
+	busy := func() {
+		w.reply(t, msg, out, httpRes{S: 503, H: map[string][]string{"Content-Type": {"text/plain; charset=utf-8"}}, B: b64.EncodeToString([]byte("Excalibash : trop de requêtes simultanées"))})
+	}
+	defer t.inflight.Add(-1)
+	if t.inflight.Add(1) > maxTunnelInflight {
+		busy()
+		return
+	}
 	select {
 	case w.inflight <- struct{}{}:
 		defer func() { <-w.inflight }()
 	default:
-		// Too many requests in flight: answer with an authenticated 503 instead of queueing.
-		w.reply(t, msg, out, httpRes{S: 503, H: map[string][]string{"Content-Type": {"text/plain; charset=utf-8"}}, B: b64.EncodeToString([]byte("Excalibash : trop de requêtes simultanées"))})
+		busy()
 		return
 	}
 
@@ -211,13 +229,42 @@ func (w *webHub) request(msg message, out *outbox) {
 	if json.Unmarshal(pt, &req) != nil {
 		return
 	}
-	w.reply(t, msg, out, w.forward(t, req))
+	var held int64
+	defer func() { w.buffered.Add(-held) }()
+	w.reply(t, msg, out, w.forward(t, req, &held))
+}
+
+var errBuffered = errors.New("trop de données en cours sur cette machine, réessaie")
+
+// readBody reads a response body, counting it in *held against the agent's budget.
+func (w *webHub) readBody(body io.Reader, held *int64) ([]byte, error) {
+	var buf bytes.Buffer
+	for {
+		n, err := io.CopyN(&buf, body, 256<<10)
+		*held += n
+		if w.buffered.Add(n) > maxWebBuffered {
+			return nil, errBuffered
+		}
+		if buf.Len() > maxHTTPBody {
+			return nil, errors.New("réponse trop volumineuse pour le tunnel")
+		}
+		if err == io.EOF {
+			return buf.Bytes(), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }
 
 // underTarget joins a request path to the tunnel's target path. ".." segments are resolved
 // first, so "/../admin" stays under the target ("/app/admin") instead of leaving it. Nothing else
-// changes: sites may rely on "//" or "/./" in their URLs.
-func underTarget(prefix, p string) string {
+// changes: sites may rely on "//" or "/./" in their URLs. Under a prefix, what some servers also read
+// as ".." ("..;" for Tomcat, "\" for IIS) is refused (ok is false).
+func underTarget(prefix, p string) (path string, ok bool) {
+	if strings.Trim(prefix, "/") != "" && (strings.Contains(p, "\\") || strings.Contains(p, "/..;")) {
+		return "", false
+	}
 	in := strings.Split(strings.TrimPrefix(p, "/"), "/")
 	out := make([]string, 0, len(in))
 	for _, seg := range in {
@@ -233,7 +280,7 @@ func underTarget(prefix, p string) string {
 	if len(in) > 0 && in[len(in)-1] == ".." {
 		out = append(out, "")
 	}
-	return strings.TrimSuffix(prefix, "/") + "/" + strings.Join(out, "/")
+	return strings.TrimSuffix(prefix, "/") + "/" + strings.Join(out, "/"), true
 }
 
 // reply seals a response under the tunnel key and queues it.
@@ -246,7 +293,7 @@ func (w *webHub) reply(t *tunnel, msg message, out *outbox, res httpRes) {
 	out.send(message{T: "http.res", ID: msg.ID, Rid: msg.Rid, D: b64.EncodeToString(boxed)})
 }
 
-func (w *webHub) forward(t *tunnel, r httpReq) httpRes {
+func (w *webHub) forward(t *tunnel, r httpReq, held *int64) httpRes {
 	fail := func(status int, text string) httpRes {
 		return httpRes{S: status, H: map[string][]string{"Content-Type": {"text/plain; charset=utf-8"}}, B: b64.EncodeToString([]byte(text))}
 	}
@@ -263,7 +310,11 @@ func (w *webHub) forward(t *tunnel, r httpReq) httpRes {
 	if err != nil {
 		return fail(400, "chemin invalide")
 	}
-	dest.Path = underTarget(t.target.Path, ref.Path)
+	path, ok := underTarget(t.target.Path, ref.Path)
+	if !ok {
+		return fail(400, "chemin invalide")
+	}
+	dest.Path = path
 	dest.RawQuery = ref.RawQuery
 	method := strings.ToUpper(r.M)
 	if method == "" {
@@ -291,20 +342,24 @@ func (w *webHub) forward(t *tunnel, r httpReq) httpRes {
 	client := &http.Client{
 		Timeout: httpTimeout,
 		// Redirects are handed back to the browser, which rewrites them into the tunnel.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		CheckRedirect: noRedirect,
 		Transport:     transport,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fail(502, "Excalibash : impossible de joindre "+t.target.String()+" depuis la machine ("+err.Error()+")")
+		return fail(502, "Excalibash : impossible de joindre "+t.target.Redacted()+" depuis la machine ("+err.Error()+")")
 	}
 	defer resp.Body.Close()
-	buf, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBody+1))
+	// Its "body" would be the raw connection, which no timeout ends.
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		return fail(502, "changement de protocole refusé")
+	}
+	buf, err := w.readBody(resp.Body, held)
+	if errors.Is(err, errBuffered) {
+		return fail(503, "Excalibash : "+err.Error())
+	}
 	if err != nil {
 		return fail(502, err.Error())
-	}
-	if len(buf) > maxHTTPBody {
-		return fail(502, "réponse trop volumineuse pour le tunnel")
 	}
 	h := map[string][]string{}
 	for k, vs := range resp.Header {
