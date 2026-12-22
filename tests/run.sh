@@ -51,7 +51,7 @@ if [ -n "$CHROME_PATH" ]; then
   BDATA=$(mktemp -d)
   BPORT=${BROWSER_PORT:-$((PORT + 1))}
   BPROXY_PORT=${BROWSER_PROXY_PORT:-$((PROXY_PORT + 1))}
-  UPDATE_INTERVAL_MS=1000 HISTORY_INTERVAL_MIN=0 HISTORY_KEEP=3 HOST=127.0.0.1 TLS=off SMTP_TRANSPORT=log DATA_DIR="$BDATA" PORT=$BPORT PROXY_PORT=$BPROXY_PORT node --disable-warning=ExperimentalWarning server/src/index.ts >"$BDATA/server.log" 2>&1 &
+  UPDATE_CHECK=off UPDATE_INTERVAL_MS=1000 HISTORY_INTERVAL_MIN=0 HISTORY_KEEP=3 HOST=127.0.0.1 TLS=off SMTP_TRANSPORT=log DATA_DIR="$BDATA" PORT=$BPORT PROXY_PORT=$BPROXY_PORT node --disable-warning=ExperimentalWarning server/src/index.ts >"$BDATA/server.log" 2>&1 &
   BSERVER=$!
   trap 'kill $SERVER $BSERVER 2>/dev/null || true; rm -rf "$DATA" "$TDATA" "$BDATA"' EXIT
   sleep 1.5
@@ -71,6 +71,7 @@ fi
 # Export de topologie, génération de config, vérification du schéma, protocole du noyau, fenêtres de code et notebooks (fonctions pures, sans serveur).
 node --disable-warning=ExperimentalWarning --experimental-strip-types server/src/lockout.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types server/src/totp.test.ts
+node --disable-warning=ExperimentalWarning --experimental-strip-types server/src/version.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types mcp/src/summary.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/agentCaps.test.ts
 node --disable-warning=ExperimentalWarning --experimental-strip-types web/src/board/vncChannel.test.ts

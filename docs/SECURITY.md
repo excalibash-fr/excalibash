@@ -20,6 +20,10 @@ qui modifie le code servi peut tout compromettre. On réduit la surface (CSP str
 dépendance chargée d'un CDN), mais seul un code auditable et un hébergeur de confiance
 règlent ce point.
 
+**Appel à GitHub** : quand un admin ouvre la page Administration, le serveur (pas le navigateur) demande à `api.github.com` si son
+commit est le dernier, au plus une fois par demi-heure (deux minutes après un échec). GitHub voit l'adresse IP du serveur, le commit installé et la branche suivie, rien
+d'autre. `UPDATE_CHECK=off` supprime cet appel. La réponse ne sert qu'à afficher un badge : rien n'est téléchargé ni installé.
+
 ## Primitives (WebCrypto côté navigateur, stdlib côté Go)
 
 Encodage binaire → texte : **base64url sans padding** partout.

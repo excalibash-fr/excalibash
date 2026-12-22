@@ -105,6 +105,8 @@ export const config = {
   registrationsPerHour: Number(process.env.REGISTRATIONS_PER_HOUR ?? 50),
   /** Code required to create the first (admin) account. Random and printed at startup when unset. */
   setupCode: process.env.SETUP_CODE ?? "",
+  /** The administration asks GitHub whether a newer version exists. */
+  updateCheck: process.env.UPDATE_CHECK !== "off",
   proxyPort: Number(process.env.PROXY_PORT ?? 6768),
   tunnel: tunnelConfig(),
   proxyUrl: process.env.PROXY_URL ?? "",

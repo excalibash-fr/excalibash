@@ -15,7 +15,7 @@ import { sendTestMail, smtpStatus } from "../mailer.ts";
 import { isEmail } from "../validate.ts";
 import { clearMfa, dropMfaTokensOf, mfaRequiredForAdmins } from "../mfa.ts";
 import { securityEvent } from "../securityLog.ts";
-import { serverVersion } from "../version.ts";
+import { serverVersion, updateState } from "../version.ts";
 
 /**
  * Administration is deliberately narrow: admins manage *accounts*, never content.
@@ -136,6 +136,10 @@ adminApi.patch("/settings", (req, res) => {
     setSetting("mfa_required_admins", String(req.body.mfaRequiredAdmins));
   }
   res.json({ ok: true });
+});
+
+adminApi.get("/update", async (_req, res) => {
+  res.json(await updateState());
 });
 
 adminApi.get("/smtp", (_req, res) => {

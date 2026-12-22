@@ -87,7 +87,7 @@ Les inscriptions sont fermées par défaut. Elles s'ouvrent dans **Administratio
 
 **Double authentification (TOTP)** : chaque compte peut l'activer dans **Mon compte → Double authentification** (application d'authentification, 10 codes de secours). Un administrateur peut la rendre obligatoire pour les administrateurs (**Administration → Sécurité**) et réinitialiser celle d'un utilisateur qui a perdu son appareil. Détails et limites : [docs/SECURITY.md](docs/SECURITY.md).
 
-**Mettre à jour le serveur** : `git pull` puis `docker compose up -d --build`. La page **Administration** affiche la version en service (dernier tag et commit, lus dans git à la construction) et l'heure du démarrage ; `git describe --tags --always` doit donner la même.
+**Mettre à jour le serveur** : `git pull` puis `docker compose up -d --build`. La page **Administration** affiche la version en service (dernier tag et commit, lus dans git à la construction) et l'heure du démarrage ; `git describe --tags --always` doit donner la même. Un badge indique si elle est à jour : à l'ouverture de cette page, le serveur compare son commit à la même branche sur GitHub (`master` à défaut). `UPDATE_CHECK=off` coupe cette vérification.
 
 ## Configuration
 
@@ -110,6 +110,7 @@ Les variables se placent dans un fichier `.env` à côté de `docker-compose.yml
 | `REGISTRATIONS_PER_HOUR` | `50` | plafond global d'inscriptions par heure |
 | `BIND_ADDR` | `127.0.0.1` | interface où les ports sont publiés. `0.0.0.0` pour un accès direct depuis le réseau |
 | `SETUP_CODE` | aléatoire | code exigé pour créer le premier compte, 8 lettres ou chiffres au moins (affiché dans les logs s'il n'est pas fixé) |
+| `UPDATE_CHECK` | activé | `off` : la page d'administration ne demande plus à GitHub s'il existe une version plus récente |
 | `TRUST_PROXY` | réseaux locaux ; `loopback` sans reverse proxy (`TLS=auto` et pas de `PUBLIC_URL`) | proxys dont l'en-tête `X-Forwarded-For` est cru : `true`, `false`, un nombre de proxys, ou des adresses |
 | `MEM_LIMIT` | `2g` | mémoire maximale du conteneur |
 | `HISTORY_KEEP` | `10` | nombre de dernières versions gardées par tableau (en plus de la dernière de chacun des `HISTORY_DAYS` derniers jours). `0` désactive l'historique |
