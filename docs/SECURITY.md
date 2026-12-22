@@ -50,6 +50,8 @@ un chiffré d'un objet à un autre.
   de la clé privée peut calculer. Elle sert à protéger l'intégrité de ses données à lui
   (clés publiques épinglées de ses machines et de ses contacts).
 - `prelogin` renvoie un sel factice déterministe pour un email inconnu (pas d'énumération).
+- **Connexion par nom** : un nom porté par plusieurs comptes appartient au premier qui l'a pris. Les autres se connectent
+  avec leur email : prendre le nom de quelqu'un ne lui coupe donc pas sa connexion.
 - La clé privée déchiffrée est importée **non extractible** et gardée dans IndexedDB jusqu'à la
   déconnexion. Sa clé publique est **recalculée localement** : celle que fournit le serveur doit
   correspondre, sinon on refuse la connexion. Une clé publique substituée amènerait sinon le client
@@ -66,6 +68,9 @@ un chiffré d'un objet à un autre.
   connexion et la vérification du code email (« login »), la récupération par clé (« recover »), le changement de mot de passe
   et la suppression du compte (« reauth »), l'appairage d'une machine (« pair ») et le code d'installation. Le compte est
   verrouillé 15 minutes après 10 échecs en 15 minutes, et une adresse après 100 échecs (tous comptes confondus, par fonction : assez haut pour une salle entière derrière une seule adresse).
+  L'adresse est celle de la connexion, ou celle qu'annonce un proxy de confiance (`TRUST_PROXY`). Par défaut, les réseaux locaux
+  sont crus, sauf quand le serveur est joint directement (TLS intégré, sans `PUBLIC_URL`) : un poste du réseau local pourrait
+  sinon se faire passer pour une autre adresse.
   Dès le 4e échec sur un compte, la réponse est retardée (250 ms, doublés à chaque échec, 4 s au plus). Pendant un verrou,
   le serveur ne vérifie rien : un 429 « Trop de tentatives, réessaie plus tard » identique, que le compte existe ou non et que le
   mot de passe soit juste ou non. Un succès remet à zéro le compteur du compte, mais pas celui de l'adresse ni un verrou en cours.
@@ -153,6 +158,8 @@ Chaque dossier et chaque tableau a sa propre clé `K` et un `id` généré par l
   - Un agent absent pendant la rotation reçoit la clé actuelle de chaque session dès qu'il se reconnecte.
   - La nouvelle clé de l'élément n'est chiffrée sous celle du dossier parent que si ce dossier ouvrait déjà
     l'élément : un faux dossier annoncé par le serveur ne reçoit rien. La copie d'un tableau suit la même règle.
+  - La personne retirée est cherchée partout dans le sous-arbre, par compte, par clé et par email : si elle y a un autre
+    accès, la rotation est refusée tant qu'il n'est pas retiré. Elle recevrait sinon les nouvelles clés.
   - Les autres terminaux du sous-arbre sont fermés : le propriétaire ne peut pas authentifier la
     clé d'une machine qui ne lui appartient pas.
   - Ce qui ne se déchiffre pas avec les anciennes clés (élément, fichier, aperçu, nom, wrap, partie
@@ -167,12 +174,14 @@ Chaque dossier et chaque tableau a sa propre clé `K` et un `id` généré par l
   - Lors d'une rotation, les nouvelles clés ne vont **qu'aux membres épinglés** : un membre ou une
     clé glissés par le serveur font échouer la rotation au lieu de recevoir les clés.
   - Une personne trouvée **par son nom** n'a pas d'email affiché : l'épingle se fait alors par id de
-    compte seul (l'email n'est ajouté que quand on le connaît).
+    compte seul (l'email n'est ajouté que quand on le connaît). Le nom est retenu aussi : un autre compte qui porte le nom
+    d'une personne déjà connue est signalé avant le partage.
 - **Recherche de personnes** : par défaut un compte est trouvable par son nom (exact ou début du nom,
   2 caractères minimum, 8 résultats, limitée en débit) et pas par son email ; chacun peut changer
   l'un et l'autre dans « Mon compte ». La recherche renvoie nom, couleur et clé publique, jamais
-  l'email d'une personne qui ne s'est pas rendue trouvable par email (sauf à ceux qui partagent déjà
-  avec elle). Les noms sont donc énumérables par un compte connecté ; le serveur les connaissait déjà.
+  l'email d'une personne qui ne s'est pas rendue trouvable par email, sauf à qui l'a déjà trouvée par cet
+  email. Partager avec quelqu'un trouvé par son nom ne révèle donc pas son adresse, au propriétaire non plus.
+  (À la mise à niveau, les propriétaires gardent les adresses qu'ils voyaient déjà.) Les noms sont donc énumérables par un compte connecté ; le serveur les connaissait déjà.
   Un email non trouvable répond comme un compte inexistant.
 - **Donner un élément** (`POST /items/:id/transfer`) : le propriétaire d'un élément à sa racine peut
   le donner à quelqu'un qui y a déjà un accès direct. `owner_id` change pour tout le sous-arbre, le
@@ -328,7 +337,9 @@ Un document partagé est un document Yjs (CRDT) identifié par un `docId` de 128
   - l'agent **génère sa propre paire X25519 sur la machine** et dépose sa clé publique ;
   - le navigateur du propriétaire affiche l'empreinte de cette clé, que l'humain compare avec celle affichée par la machine ;
   - la machine affiche aussi un **code de confirmation** de 8 caractères (7 aléatoires, ≈ 34 bits, et une lettre de contrôle qui fait repérer une faute de frappe dans le navigateur), que l'humain recopie dans le navigateur ; il ne passe jamais par le serveur ;
-  - après validation seulement, le navigateur scelle un `machineAuth` aléatoire pour cette clé, suivi d'une étiquette `HMAC-SHA256(Argon2id(confirmation, sel = agentPub), machineAuth ‖ agentPub)` (`seal(agentPub, machineAuth ‖ tag, "eb:pair:<code>")`), et l'agent l'enregistre dans `~/.config/excalibash/agent.json` (0600) ;
+  - un compte a 5 codes en cours au plus. Le nom annoncé par la machine n'est pas vérifié, et l'écran le dit. Si l'instance est servie
+    en HTTP clair, un avertissement rappelle que le script peut être modifié en route ;
+  - après validation seulement, le navigateur scelle un `machineAuth` aléatoire pour cette clé, suivi d'une étiquette `HMAC-SHA256(Argon2id(confirmation, sel = agentPub), machineAuth ‖ agentPub)` (`seal(agentPub, machineAuth ‖ tag, "eb:pair:<code>")`), et l'agent l'enregistre dans `~/.config/excalibash/agent.json` (0600), ou `/etc/excalibash/agent.json` s'il est installé en root ;
   - le sceau seul est anonyme : le serveur connaît la clé publique de l'agent et le code, il pourrait donc sceller un `machineAuth` de son choix. Sans le code de confirmation, son étiquette est fausse et l'agent annule l'appairage. Il n'a qu'un essai par appairage. Les deux vérifications vont ensemble : un serveur qui substituerait sa clé (empreinte non comparée) obtiendrait une étiquette, mais l'Argon2id (64 Mio, 3 passes) rend la recherche du code hors ligne impraticable dans les 10 minutes de l'appairage ;
   - un serveur qui substituerait sa propre clé ferait apparaître une empreinte différente de celle de l'écran de la machine. Deviner un code n'apporte rien d'autre que ce même risque : le dépôt de clé est limité en débit, et un code n'accepte qu'une seule machine.
 - Chaque terminal a une clé `K_t` générée par le navigateur **de qui l'ouvre**, qui doit détenir `machineAuth` (le propriétaire de la machine, ou une personne à qui il l'a partagée).
@@ -348,6 +359,9 @@ Un document partagé est un document Yjs (CRDT) identifié par un `docId` de 128
     Une frappe capturée ne peut donc pas être rejouée dans un shell relancé ou re-clé.
     `s` = id aléatoire d'un émetteur (onglet), `k` = compteur strictement croissant par émetteur,
     `ts` = horodatage en ms. L'agent rejette `|now − ts| > 5 min` et `k ≤ dernier k vu pour s`.
+    Pour toutes les trames horodatées (frappes, tunnels, fichiers, sondes), il rejette aussi celles d'avant son propre
+    démarrage : redémarrer lui fait oublier les identifiants déjà vus, pas accepter un rejeu. Un navigateur dont
+    l'horloge retarde peut donc voir ses demandes refusées pendant ce décalage après un redémarrage.
     Le serveur ne peut donc pas rejouer des frappes.
 - Le serveur garde l'historique de sortie **chiffré** (morceaux `{gen, seq, d}`) pour le rejouer
   aux nouveaux arrivants.
@@ -356,6 +370,9 @@ Un document partagé est un document Yjs (CRDT) identifié par un `docId` de 128
 - Toute machine est un agent avec ses propres clés : le serveur n'exécute aucun shell lui-même.
 - L'agent choisit seul le shell et le répertoire de départ (ceux de son compte) : le serveur ne
   peut pas lui faire lancer un autre programme.
+- Installé en root, l'agent est placé dans `/opt/excalibash/bin`. L'installation est refusée si ce dossier ou l'un de ses parents
+  est modifiable par un autre compte, qui pourrait remplacer le programme. Sous Windows, le dossier est créé avec des droits réservés
+  aux administrateurs. Le code d'appairage est passé à l'agent par l'environnement, mais il reste visible dans la commande `curl …/p/<code>`.
 
 ## Sessions Telnet, SSH et TCP brut
 
@@ -367,6 +384,11 @@ Un document partagé est un document Yjs (CRDT) identifié par un `docId` de 128
   machine est partagée) peuvent la fixer, et le serveur ne peut ni la lire ni la remplacer. Une nouvelle clé (rotation) ne change jamais la cible.
 - L'agent valide chaque champ (hôte, port, utilisateur) avant de se connecter ; tout champ invalide
   ferme la session.
+- **Bureau à distance (RDP)** : l'agent établit le TLS avec le serveur sans pouvoir vérifier son certificat (les serveurs RDP
+  ont presque toujours un certificat auto-signé). Avec NLA (CredSSP), c'est le navigateur qui lie la connexion à la
+  clé du serveur, et le mot de passe n'est pas lisible par un intermédiaire. Si le serveur ne choisit pas NLA (xrdp, vieux
+  Windows, ou quelqu'un placé entre l'agent et lui), le mot de passe partirait lisible par celui qui répond : le navigateur
+  s'arrête et demande une confirmation avant d'envoyer quoi que ce soit.
 - **Telnet et TCP brut** ne sont chiffrés que jusqu'à l'agent : entre la machine et l'équipement, le
   trafic circule en clair sur le réseau local, comme avec n'importe quel client Telnet.
 - **SSH** : client intégré à l'agent. La clé d'hôte est épinglée à la première connexion dans
@@ -377,7 +399,7 @@ Un document partagé est un document Yjs (CRDT) identifié par un `docId` de 128
   scellée avec la cible, sous `machineAuth` : le serveur ne peut ni la lire ni la changer. L'agent ouvre une
   connexion SSH vers le premier rebond, puis un canal `direct-tcpip` vers le suivant à travers elle, et ainsi de
   suite ; la cible (SSH, Telnet ou TCP) est jointe depuis le dernier. Chaque rebond est authentifié dans le
-  terminal (les invites indiquent l'hôte qui les pose) et sa clé d'hôte est épinglée comme pour une cible. Les
+  terminal (les invites indiquent l'hôte qui les pose, et le texte qu'il envoie est débarrassé des caractères de contrôle) et sa clé d'hôte est épinglée comme pour une cible. Les
   clés sont retenues par adresse (`hôte:port`), quel que soit le chemin : une même adresse jointe par deux rebonds
   différents (deux labos) partage son épingle, et un rebond malveillant pourrait faire épingler une fausse clé
   pour une adresse encore jamais vue. La vérification de clé d'hôte ne peut pas être désactivée sur un rebond
@@ -476,6 +498,10 @@ Un document partagé est un document Yjs (CRDT) identifié par un `docId` de 128
 - Seul Excalibash peut intégrer un site tunnelisé en iframe (`frame-ancestors`). L'iframe ne peut pas faire naviguer
   l'onglet Excalibash, et l'onglet plein écran perd `window.opener`.
 - La révocation renouvelle aussi les clés des tunnels qui passent par les machines du propriétaire.
+- L'agent n'ouvre que des adresses sous la cible scellée et ne suit aucune redirection lui-même (WebSocket compris). Il traite
+  32 requêtes à la fois par tunnel et 128 en tout, avec 96 Mo de corps en mémoire au plus.
+- Les cookies des sites sont gardés en clair dans l'IndexedDB de l'origine proxy : en mode chemin, un site piégé ouvert dans
+  un autre tunnel du même navigateur peut les lire (voir les risques résiduels).
 - Limites actuelles :
   - pas de streaming dans le site tunnelisé (les réponses HTTP font au plus 48 Mo, d'où pas de SSE ; les WebSocket, elles, passent) ;
   - les sites ouverts partagent l'origine proxy entre eux, mais pas avec Excalibash (voir les
@@ -537,6 +563,8 @@ Ouvrir un shell, un tunnel ou une sonde exige `machineAuth` : partager une machi
     que s'il l'avait créé lui-même, sous la même clé de tableau (il en mémorise localement une empreinte). Après une
     rotation, il ne le recrée donc que s'il a fait cette rotation lui-même ; sinon, le propriétaire de la machine
     rouvre une session pour la lier de nouveau.
+  - « Nouveau shell » sur une icône demande confirmation, avec le nom de la machine, sauf si une session de cette icône a
+    été ouverte depuis cette page : c'est le serveur qui dit sur quelle machine tourne une session.
   - Le lien est retiré quand la machine n'a plus de session sur le tableau.
   - Le serveur n'accepte un lien que du propriétaire, éditeur du tableau, avec l'option activée, hors corbeille ; il ne
     le sert qu'aux éditeurs, et plus du tout si le propriétaire perd ses droits d'édition ou si le tableau part à la corbeille.
@@ -556,6 +584,8 @@ Ouvrir un shell, un tunnel ou une sonde exige `machineAuth` : partager une machi
 - **Limite** : `machineAuth` ne change pas quand on retire un accès. Quelqu'un qui l'a reçue et qui s'entendrait avec
   le serveur pourrait encore ouvrir des sessions ; le serveur seul ne le peut pas. Pour une coupure complète, supprimer
   la machine et l'appairer de nouveau (nouvelle clé).
+- **Renommer** une machine partagée renvoie sa clé, avec le nouveau nom, aux personnes que le serveur dit destinataires :
+  leur liste est montrée et confirmée avant l'envoi.
 - **Origine non authentifiée** : comme pour les dossiers, un partage direct est scellé de façon anonyme. Un serveur
   malveillant pourrait présenter à quelqu'un une « machine partagée par Alice » qui est en fait la sienne, et lire ce
   qui y serait tapé. Un lien de tableau, lui, est chiffré sous la clé du tableau, que le serveur n'a pas.
@@ -593,6 +623,9 @@ Règle d'or : **le serveur ne peut pas faire exécuter de code à un agent**, m�
   Ces variables sont retirées de l'environnement du processus pour ne pas être héritées par les shells.
 - **Sessions** : la mise à jour redémarre l'agent, ce qui met fin aux shells ouverts. L'interface le dit et demande confirmation,
   en comptant les sessions ouvertes (nombre donné par le serveur, qui connaît l'état des terminaux).
+- **Depuis la machine** : `update.sh` demande à l'agent installé de faire lui-même ces vérifications (`--self-update`). Si
+  elles échouent, rien ne change. Un agent sans clé intégrée, ou trop ancien pour cette option, prend le fichier du serveur tel
+  quel, avec un avertissement ; `EXCALIBASH_UNSIGNED=1` force ce comportement. Ce chemin n'a pas de retour arrière automatique.
 - **Limites** : le serveur (ou quiconque contrôle le réseau) peut empêcher une mise à jour, ou proposer une version signée plus
   ancienne que la dernière mais plus récente que celle de l'agent (jamais un retour en arrière). Un défaut qui empêche le
   nouveau binaire de démarrer du tout, avant d'avoir pu se surveiller, n'est pas rattrapé par le retour arrière si le
@@ -662,12 +695,14 @@ vérification de la clé publique, mêmes websockets de tableau et mêmes trames
   contient le cookie de session et la clé privée : même modèle de confiance que le trousseau du navigateur
   ou `agent.json`. La session se révoque (déconnexion, changement de mot de passe) comme les autres.
 - Lecture seule par défaut. La saisie dans un terminal (`--autoriser-saisie`) et l'ajout de notes
-  (`--autoriser-edition`) sont des options explicites, journalisées sans leur contenu. Les droits sont ceux
+  (`--autoriser-edition`) sont des options explicites, journalisées sans leur contenu. Elles exigent `--tableaux` : un
+  texte piégé lu sur un tableau pourrait sinon faire agir le modèle sur un autre. Les droits sont ceux
   du compte : le serveur refuse toujours la saisie à un lecteur.
-- Les sorties de terminal et le contenu des tableaux sont des données non fiables (injection de prompt) ;
-  `--tableaux` limite les outils à des tableaux précis.
-- Le certificat d'une instance auto-signée se fait confiance via `NODE_EXTRA_CA_CERTS`, jamais en
-  désactivant la vérification TLS.
+- Les sorties de terminal, les noms et le contenu des tableaux sont des données non fiables (injection de prompt). Ils sont
+  débarrassés des caractères invisibles et encadrés par une marque aléatoire, que leur auteur ne peut pas imiter. Cela aide le
+  modèle, sans rien garantir.
+- Le certificat d'une instance auto-signée se fait confiance via `NODE_EXTRA_CA_CERTS` ; le client refuse de démarrer si la
+  vérification TLS est désactivée (`NODE_TLS_REJECT_UNAUTHORIZED=0`).
 
 ## Liens publics
 
@@ -816,9 +851,15 @@ cookie ne transportent aucun contenu, seulement « ce compte peut joindre ce tun
   n'ouvrir que des sites de confiance, ou un profil de navigateur dédié. En mode sous-domaine
   (`TUNNEL_DOMAIN`), chaque tunnel a sa propre origine et ce risque disparaît ; il reste en mode chemin.
 - **Quotas** : il n'y a pas de quota de stockage par compte. Un tableau est limité à 2000 images
-  (512 Mo chiffrés) et chaque socket à 300 messages par seconde, mais avec les inscriptions ouvertes,
-  un compte peut encore remplir le disque en créant des tableaux ; les inscriptions sur invitation
-  évitent ce risque.
+  (512 Mo chiffrés), un compte à 50 000 éléments et chaque socket à 300 messages par seconde, mais avec les
+  inscriptions ouvertes, un compte peut encore remplir le disque en créant des tableaux ; les inscriptions sur
+  invitation évitent ce risque.
+- **Saturation** : le serveur borne ce qu'il garde en mémoire (512 Mo de gros envois simultanés, corps compressés refusés, sockets
+  qui ne lisent plus coupées, 10 000 connexions par port, délais sur les connexions muettes). Assez de comptes ou d'adresses
+  peuvent encore l'occuper : un reverse proxy et la limite de mémoire du conteneur complètent ces bornes.
+- **Base de données** : ses fichiers ne sont lisibles que par le compte du serveur (0600). Elle contient en clair emails, noms, graphe des
+  partages et secret du serveur (qui ouvre les secrets TOTP), et permet de tester des mots de passe hors ligne : une
+  sauvegarde se protège comme un secret.
 - **Rejeu d'une ancienne clé de terminal ou de tunnel** : `keyForAgent` (`eb:term:<id>`, `eb:web:<id>`)
   ne porte ni époque ni compteur. Un serveur complice d'une personne qui a perdu l'accès peut renvoyer
   à l'agent une ancienne clé qu'elle connaît encore. Pour une coupure complète, supprimer la machine et
@@ -831,7 +872,8 @@ cookie ne transportent aucun contenu, seulement « ce compte peut joindre ce tun
 - **Élément racine** : la clé d'un élément à la racine vient d'un accès scellé de façon anonyme à son propriétaire.
   Le serveur peut en remplacer un par une clé de son choix : l'élément paraît alors vide, et ce qui y serait écrit
   ensuite lui serait lisible. Pour un élément dans un dossier, la clé venant du dossier parent l'emporte sur un accès
-  qui la contredirait. Le serveur peut aussi glisser dans une rotation un contact déjà épinglé ailleurs.
+  qui la contredirait. Si le dossier n'ouvre plus l'élément (clé abîmée par un éditeur, ou par le serveur pour imposer la sienne),
+  il passe en lecture seule et rien n'est chiffré sous sa clé ; son propriétaire peut le déplacer pour refaire le lien. Le serveur peut aussi glisser dans une rotation un contact déjà épinglé ailleurs.
 - **Origine des tunnels** : l'adresse de l'origine proxy vient de `/api/config`. Un serveur qui en donnerait une autre
   recevrait la clé du tunnel. L'identifiant d'un tunnel ne change pas quand sa clé est renouvelée : en mode chemin, qui le
   connaît peut encore envoyer du bruit (sans clé) jusqu'à la machine ; en mode sous-domaine, il faut en plus le secret du
@@ -842,3 +884,5 @@ cookie ne transportent aucun contenu, seulement « ce compte peut joindre ce tun
   Un inconnu peut empêcher quelqu'un de se connecter tant qu'il continue.
 - **Coffre ramené en arrière** : le serveur peut resservir une ancienne version du coffre (clés épinglées)
   ou n'en servir aucune ; un contact épinglé redevient alors « nouveau », sans alerte.
+- **Élément sorti d'un dossier partagé** : il garde sa clé, que les anciens membres du dossier connaissent. Le serveur ne la leur sert
+  plus, mais pour une coupure cryptographique il faut retirer ces membres du dossier avant de l'en sortir.

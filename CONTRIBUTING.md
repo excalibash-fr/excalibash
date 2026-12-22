@@ -10,13 +10,13 @@ Une faille de sécurité ne se signale pas dans une issue publique, mais par une
 
 ## Préparer l'environnement
 
-Prérequis : Node 24+ et Go 1.24+.
+Prérequis : Node 24+ et Go 1.26+.
 
 ```bash
 make -C agent dist
 (cd server && npm ci)
 (cd web && npm ci && npm run build)
-PORT=6767 DATA_DIR=./data-dev node server/src/index.ts
+HOST=127.0.0.1 PORT=6767 DATA_DIR=./data-dev node server/src/index.ts
 ```
 
 Le code d'installation du premier compte s'affiche dans la console au démarrage. `npm run dev` dans `web/` lance Vite avec rechargement à chaud (port 5173, proxifié vers 6767).
@@ -34,7 +34,7 @@ Les mêmes vérifications tournent automatiquement sur chaque pull request :
 ./tests/run.sh
 ```
 
-`./tests/run.sh` lance un serveur jetable, un agent réel et deux utilisateurs : partage, terminaux chiffrés, tunnels web, droits de l'admin et rotation des clés. Il doit se terminer par `TOUT EST OK`. Il lance aussi `tests/tunnel-host.mts` (tunnels web en mode sous-domaine, avec un second serveur jetable ; compter une minute d'attente), `tests/shell-access.mts` (qui garde un accès à un shell quand les droits changent) et `tests/tls.mts`.
+`./tests/run.sh` lance un serveur jetable, un agent réel et deux utilisateurs : partage, terminaux chiffrés, tunnels web, droits de l'admin et rotation des clés. Il doit se terminer par `TOUT EST OK`. Il lance aussi `tests/tunnel-host.mts` (tunnels web en mode sous-domaine, avec un second serveur jetable ; compter une minute d'attente), `tests/shell-access.mts` (qui garde un accès à un shell quand les droits changent), `tests/limits.mts` (saturation, inscriptions, emails cachés), `tests/install.mts` (scripts d'installation, dans un dossier personnel jetable) et `tests/tls.mts`. Les serveurs de test n'écoutent que sur `127.0.0.1`.
 
 Il enchaîne ensuite `tests/browser.mts` : l'application construite (`web/dist`) est pilotée dans un vrai Chrome (Playwright, `playwright-core` sans téléchargement de navigateur) contre un second serveur jetable et l'agent réel. Il couvre l'inscription, le tableau de bord, l'appairage d'une machine, un terminal, une fenêtre de code et un notebook à deux navigateurs, la diffusion de saisie, l'historique et le lien public ; toute erreur console ou exception de page fait échouer le test. Chrome est cherché dans `CHROME_PATH` puis dans le `PATH` (ignoré en local s'il manque, obligatoire en CI) ; le notebook demande `ipykernel` et `jupyter_client`. Les captures d'écran d'un échec sont écrites dans le dossier `shots` affiché.
 

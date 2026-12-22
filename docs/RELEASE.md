@@ -54,7 +54,9 @@ et écrit, dans `dist/` :
 - `agent-manifest.json` : `{"version", "date", "files": {"linux-amd64": {"sha256", "size"}, …}}` ;
 - `agent-manifest.json.sig` : signature Ed25519 (base64) des **octets exacts** du manifeste.
 
-Il refuse de signer un binaire qui ne contient pas la version annoncée (binaire oublié d'un build précédent).
+Il refuse de signer un binaire construit pour une autre version ou une autre plateforme (binaire oublié d'un build
+précédent), ou avec une autre clé publique que celle de cette clé privée : installé, il ne pourrait plus se mettre à jour.
+Les binaires doivent donc venir de `make dist`, qui y inscrit version et clé.
 Un binaire de plus de 64 Mio est refusé par les agents.
 
 ## 4. Publier
@@ -77,20 +79,23 @@ annulée » sur la page Machines).
 - Il ne détient ni la clé privée ni `machineAuth` : il ne peut ni signer une version ni fabriquer une demande acceptée.
 - Un manifeste ou un binaire modifié ne s'authentifie pas (signature, SHA-256, taille).
 - Il peut en revanche **ne pas distribuer** une mise à jour (déni de service) ou servir une ancienne version signée **plus
-  récente que celle de l'agent** ; il ne peut pas faire revenir un agent en arrière.
+  récente que celle de l'agent** ; il ne peut pas faire revenir un agent en arrière. Seule exception : pendant les 120 s d'essai
+  qui suivent une mise à jour, l'empêcher de se connecter lui fait reprendre la version qu'il vient de quitter.
 
 ## 6. Rotation et compromission de la clé
 
 Une clé n'est valable que pour les agents qui l'ont à la compilation : aucun agent n'accepte une version signée par une
-clé qu'il ne connaît pas. **Une nouvelle clé exige donc une mise à jour manuelle** de chaque agent (`update.sh`, qui installe
-un binaire compilé avec la nouvelle clé publique), sauf rotation prévue avec une version-relais (ci-dessous).
+clé qu'il ne connaît pas. **Une nouvelle clé exige donc une mise à jour manuelle** de chaque agent (`update.sh` avec `EXCALIBASH_UNSIGNED=1`, qui
+installe un binaire compilé avec la nouvelle clé publique), sauf rotation prévue avec une version-relais (ci-dessous).
 
 - **Rotation prévue** : génère une nouvelle paire, publie une dernière version signée avec l'ancienne clé **compilée avec la
-  nouvelle clé publique** (les agents l'acceptent automatiquement, elle est signée par l'ancienne), puis signe les suivantes
+  nouvelle clé publique** (les agents l'acceptent automatiquement, elle est signée par l'ancienne ; l'outil demande de le confirmer avec
+  `--next-pubkey <nouvelle clé publique>`), puis signe les suivantes
   avec la nouvelle. Les agents ayant installé cette version ne font plus confiance qu'à la nouvelle clé.
 - **Compromission de la clé privée** : une personne qui la détient peut signer une version malveillante que les agents
   accepteront. Retire immédiatement les fichiers `agent-manifest.json*` du dossier servi (les agents n'ont alors rien à
   installer), génère une nouvelle paire, recompile et republie les binaires, et demande de mettre à jour chaque agent à la
-  main avec `update.sh` (ou de les réinstaller). Tant qu'un agent porte l'ancienne clé, tout manifeste signé avec elle
+  main avec `update.sh`, terminé par `| EXCALIBASH_UNSIGNED=1 sh` (l'agent installé refuserait sinon une version que
+  l'ancienne clé n'a pas signée), ou de les réinstaller. Tant qu'un agent porte l'ancienne clé, tout manifeste signé avec elle
   reste accepté s'il est plus récent : ne la réutilise jamais, et incrémente la version.
 - **Perte de la clé** : même procédure, sans urgence de sécurité.
