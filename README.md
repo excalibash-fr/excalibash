@@ -87,6 +87,8 @@ Les inscriptions sont fermées par défaut. Elles s'ouvrent dans **Administratio
 
 **Double authentification (TOTP)** : chaque compte peut l'activer dans **Mon compte → Double authentification** (application d'authentification, 10 codes de secours). Un administrateur peut la rendre obligatoire pour les administrateurs (**Administration → Sécurité**) et réinitialiser celle d'un utilisateur qui a perdu son appareil. Détails et limites : [docs/SECURITY.md](docs/SECURITY.md).
 
+**Mettre à jour le serveur** : `git pull` puis `docker compose up -d --build`. La page **Administration** affiche la version en service (dernier tag et commit, lus dans git à la construction) et l'heure du démarrage ; `git describe --tags --always` doit donner la même.
+
 ## Configuration
 
 Les variables se placent dans un fichier `.env` à côté de `docker-compose.yml` (ignoré par git).

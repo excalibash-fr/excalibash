@@ -214,7 +214,8 @@ try {
   for (const h of held) h.r.destroy();
   const viewer = await socket(bob, board);
   viewer.send(JSON.stringify({ t: "pointer", c: "A".repeat(1024 * 1024) }));
-  ok((await until(() => viewer.code)) && viewer.code === 1009, "un lecteur ne peut pas envoyer de gros messages");
+  // 1006: the connection was cut before the client could read the 1009.
+  ok((await until(() => viewer.code)) && [1009, 1006].includes(viewer.code!) && (await fetch(`${BASE}/healthz`)).ok, "un lecteur ne peut pas envoyer de gros messages");
   const { body: link } = await api("POST", `/items/${board}/links`, { epoch: 0, publicId: randomBytes(8).toString("hex"), wrappedKey: rnd() }, eve).then(async (r) =>
     r.status === 409 ? api("POST", `/items/${board}/links`, { epoch: 1, publicId: randomBytes(8).toString("hex"), wrappedKey: rnd() }, eve) : r);
   const pub = await api("GET", `/public/${link.token}`);

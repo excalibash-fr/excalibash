@@ -15,6 +15,7 @@ import { sendTestMail, smtpStatus } from "../mailer.ts";
 import { isEmail } from "../validate.ts";
 import { clearMfa, dropMfaTokensOf, mfaRequiredForAdmins } from "../mfa.ts";
 import { securityEvent } from "../securityLog.ts";
+import { serverVersion } from "../version.ts";
 
 /**
  * Administration is deliberately narrow: admins manage *accounts*, never content.
@@ -117,6 +118,7 @@ adminApi.get("/", async (_req, res) => {
     users,
     invites,
     stats,
+    version: serverVersion,
     registrationOpen: getSetting("registration_open", "false") === "true",
     emailVerification: getSetting("email_verification", "true") === "true",
     mfaRequiredAdmins: mfaRequiredForAdmins(),

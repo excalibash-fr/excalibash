@@ -41,7 +41,8 @@ type Stats = {
   signupsLast7Days: number;
 };
 type Invite = { id: string; note: string | null; expiresAt: number; createdAt: number; usedBy: string | null };
-type Data = { users: AdminUser[]; invites: Invite[]; stats: Stats; registrationOpen: boolean; emailVerification: boolean; mfaRequiredAdmins: boolean };
+type Version = { name: string | null; commitAt: number | null; startedAt: number };
+type Data = { users: AdminUser[]; invites: Invite[]; stats: Stats; version: Version; registrationOpen: boolean; emailVerification: boolean; mfaRequiredAdmins: boolean };
 type Sort = "storage" | "seen" | "created";
 type MailOutcome = { at: number; ok: boolean; error?: string };
 type Smtp = {
@@ -207,6 +208,13 @@ export function Admin() {
           {data.stats.suspended > 0 && `, ${data.stats.suspended} suspendus`}) · <b>{bytes(data.stats.storageBytes)}</b> de données chiffrées ·{" "}
           base {bytes(data.stats.dbFileBytes)} · <b>{data.stats.machinesOnline}</b>/{data.stats.machines} machines en ligne ·{" "}
           <b>{data.stats.openBoards}</b> tableau(x) ouvert(s) · <b>{data.stats.signupsLast7Days}</b> inscription(s) sur 7 jours
+        </p>
+      )}
+      {data && (
+        <p className="admin-summary">
+          Version du serveur : <b className="mono">{data.version.name ?? "inconnue"}</b>
+          {data.version.commitAt && ` du ${new Date(data.version.commitAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}`} · démarré{" "}
+          {ago(data.version.startedAt)}
         </p>
       )}
 

@@ -27,6 +27,14 @@ WORKDIR /src/server
 COPY server/package.json server/package-lock.json ./
 RUN npm ci --omit=dev
 
+# ---- Version shown in the administration (from git; empty without a repository) ---
+FROM golang:1.26-alpine AS version
+RUN apk add --no-cache git
+WORKDIR /src
+# The [t] makes .git optional: LICENSE is only there so that COPY always finds a file.
+COPY LICENSE .gi[t] .git/
+RUN (git describe --tags --always && git log -1 --format=%cI) > /VERSION 2>/dev/null || : > /VERSION
+
 # ---- Runtime ------------------------------------------------------------------
 FROM node:24-bookworm-slim
 RUN apt-get update \
@@ -43,6 +51,7 @@ COPY --from=web /src/web/dist web/dist
 COPY --from=agent /src/dist agent/dist
 COPY --from=web /src/mcp/dist mcp/dist
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
+COPY --from=version /VERSION ./
 COPY licenses licenses
 
 ENV NODE_ENV=production \

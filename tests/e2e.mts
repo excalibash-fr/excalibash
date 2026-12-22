@@ -811,6 +811,7 @@ ok(adminSelf.status === 200, "(le propriétaire, lui, peut partager)");
 await as(alice, () => api("POST", `/items/${B}/revoke`, {})).catch(() => {});
 // Admin endpoints never expose content or credentials.
 const adminView = await as(alice, () => api("GET", "/admin"));
+ok("name" in adminView.body.version && adminView.body.version.startedAt <= Date.now(), "l'administration donne la version du serveur");
 ok(!JSON.stringify(adminView.body).match(/enc_|auth_hash|private/i), "l'API admin n'expose ni clés ni hash");
 const resetOther = await as(alice, () => api("PATCH", `/admin/users/${bob.user.id}`, { password: "hacked" }));
 ok(resetOther.status === 400, "un admin ne peut pas changer le mot de passe d'un autre");
