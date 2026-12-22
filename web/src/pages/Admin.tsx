@@ -42,6 +42,7 @@ type Stats = {
 };
 type Invite = { id: string; note: string | null; expiresAt: number; createdAt: number; usedBy: string | null };
 type Version = { name: string | null; commitAt: number | null; startedAt: number };
+type Update = { state: "current" | "outdated" | "unknown" | "off"; missing?: number; branch?: string };
 type Data = { users: AdminUser[]; invites: Invite[]; stats: Stats; version: Version; registrationOpen: boolean; emailVerification: boolean; mfaRequiredAdmins: boolean };
 type Sort = "storage" | "seen" | "created";
 type MailOutcome = { at: number; ok: boolean; error?: string };
@@ -77,6 +78,7 @@ export function Admin() {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<Sort>("created");
 
+  const [update, setUpdate] = useState<Update | null>(null);
   const [smtp, setSmtp] = useState<Smtp | null>(null);
   const [testTo, setTestTo] = useState(me.email);
   const [testing, setTesting] = useState(false);
@@ -91,6 +93,9 @@ export function Admin() {
     api.get<Smtp>("/admin/smtp").then(setSmtp).catch(fail);
   }, [fail]);
   useEffect(load, [load]);
+  useEffect(() => {
+    api.get<Update>("/admin/update").then(setUpdate, () => setUpdate({ state: "unknown" }));
+  }, []);
 
   const users = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -214,7 +219,26 @@ export function Admin() {
         <p className="admin-summary">
           Version du serveur : <b className="mono">{data.version.name ?? "inconnue"}</b>
           {data.version.commitAt && ` du ${new Date(data.version.commitAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}`} · démarré{" "}
-          {ago(data.version.startedAt)}
+          {ago(data.version.startedAt)}{" "}
+          {update?.state === "current" && (
+            <span className="badge admin-badge-on" title={`Comparée à la branche ${update.branch} sur GitHub`}>
+              à jour
+            </span>
+          )}
+          {update?.state === "outdated" && (
+            <>
+              <span className="badge admin-badge-off" title={`Comparée à la branche ${update.branch} sur GitHub`}>
+                mise à jour disponible ({update.missing} commit{update.missing! > 1 && "s"} de retard)
+              </span>
+              <br />
+              Sur le serveur : <span className="mono">git pull && docker compose up -d --build</span>
+            </>
+          )}
+          {update?.state === "unknown" && (
+            <span className="badge" title="GitHub ne répond pas, ou ne connaît pas cette version">
+              dernière version non vérifiée
+            </span>
+          )}
         </p>
       )}
 

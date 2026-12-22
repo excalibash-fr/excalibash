@@ -38,7 +38,7 @@ const logOf = new Map<ChildProcess, string>();
 const children: ChildProcess[] = [];
 function start(env: Record<string, string>): ChildProcess {
   const p = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(ROOT, "server/src/index.ts")], {
-    env: { ...process.env, HOST: "127.0.0.1", SMTP_TRANSPORT: "log", ...env },
+    env: { ...process.env, HOST: "127.0.0.1", SMTP_TRANSPORT: "log", UPDATE_CHECK: "off", ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   for (const s of [p.stdout!, p.stderr!]) s.on("data", (d) => ((log += d), logOf.set(p, (logOf.get(p) ?? "") + d)));
@@ -123,6 +123,7 @@ try {
   await api("DELETE", `/admin/users/${winner.id}`, undefined, alice);
   ok((await signUp("Encore", "encore@test.local", { invite: token })).r.status === 403, "le compte supprimé ne libère pas son invitation");
   ok((await api("GET", "/admin", undefined, alice)).body.invites[0].usedBy === "un compte supprimé", "l'administration la montre utilisée");
+  ok((await api("GET", "/admin/update", undefined, alice)).body.state === "off" && (await api("GET", "/admin/update")).status === 401, "vérification de version : coupée par UPDATE_CHECK=off, réservée aux admins");
 
   await api("PATCH", "/admin/settings", { registrationOpen: true }, alice);
   const squat = await signUp("Pirate", "victime@test.local");

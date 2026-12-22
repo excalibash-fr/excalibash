@@ -33,7 +33,7 @@ RUN apk add --no-cache git
 WORKDIR /src
 # The [t] makes .git optional: LICENSE is only there so that COPY always finds a file.
 COPY LICENSE .gi[t] .git/
-RUN (git describe --tags --always && git log -1 --format=%cI) > /VERSION 2>/dev/null || : > /VERSION
+RUN (git describe --tags --always && git log -1 --format=%cI%n%H && git rev-parse --abbrev-ref HEAD) > /VERSION 2>/dev/null || : > /VERSION
 
 # ---- Runtime ------------------------------------------------------------------
 FROM node:24-bookworm-slim
