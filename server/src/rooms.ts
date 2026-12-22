@@ -1,6 +1,6 @@
 import { WebSocket } from "ws";
 import { db, isClientId, newId } from "./db.ts";
-import type { User } from "./auth.ts";
+import { deadSessions, type User } from "./auth.ts";
 import { atLeast, getItem, getMachine, machineAccess, type Role } from "./access.ts";
 import { rooms, type BoardRoom } from "./hub.ts";
 import {
@@ -52,6 +52,8 @@ type Client = {
   docTokens: number;
   subTokens: number;
   docAt: number;
+  /** Size of the board sent on joining. */
+  initBytes: number;
 };
 
 const AWARENESS_RATE = 10; // messages per second per socket
@@ -72,6 +74,9 @@ const DOC_BURST = 400;
 const SUB_RATE = 8; // doc.sub per second once the burst is spent (each one reads the document from the database)
 const SUB_BURST = 4 * MAX_SUBSCRIPTIONS; // opening every window of a board at once, several times
 const COMPACT_RETRY = 5000;
+
+/** What a socket may leave unread (on top of the board it receives first) before it is cut: the client reconnects. */
+const MAX_BUFFERED = 64 * 1024 * 1024;
 
 const SAVE_DELAY = 1500;
 const MAX_CIPHERTEXT = 2 * 1024 * 1024;
@@ -129,8 +134,10 @@ class Room implements BoardRoom {
   }
 
   broadcast(data: string, except?: WebSocket): void {
-    for (const ws of this.clients.keys()) {
-      if (ws !== except && ws.readyState === WebSocket.OPEN) ws.send(data);
+    for (const [ws, c] of this.clients) {
+      if (ws === except || ws.readyState !== WebSocket.OPEN) continue;
+      if (ws.bufferedAmount > c.initBytes + MAX_BUFFERED) ws.terminate();
+      else ws.send(data);
     }
   }
 
@@ -139,10 +146,9 @@ class Room implements BoardRoom {
   }
 
   join(ws: WebSocket, user: User, role: Role, session?: string): void {
-    const client: Client = { id: newId(6), user, role, session, docs: new Set(), awTokens: AWARENESS_RATE, awAt: Date.now(), msgTokens: MESSAGE_BURST, msgAt: Date.now(), docTokens: DOC_BURST, subTokens: SUB_BURST, docAt: Date.now() };
+    const client: Client = { id: newId(6), user, role, session, docs: new Set(), awTokens: AWARENESS_RATE, awAt: Date.now(), msgTokens: MESSAGE_BURST, msgAt: Date.now(), docTokens: DOC_BURST, subTokens: SUB_BURST, docAt: Date.now(), initBytes: 0 };
     this.clients.set(ws, client);
-    ws.send(
-      JSON.stringify({
+    const init = JSON.stringify({
         t: "init",
         you: this.peer(client),
         epoch: this.epoch,
@@ -151,8 +157,9 @@ class Room implements BoardRoom {
         terminals: listBoardTerminals(this.boardId),
         webs: listBoardTunnels(this.boardId),
         peers: [...this.clients.values()].filter((c) => c !== client).map((c) => this.peer(c)),
-      }),
-    );
+      });
+    client.initBytes = init.length;
+    ws.send(init);
     this.broadcast(JSON.stringify({ t: "peer.join", peer: this.peer(client) }), ws);
 
     // Without a listener, a protocol error (oversized or malformed frame) would throw and stop the process.
@@ -523,6 +530,10 @@ class Room implements BoardRoom {
     for (const [ws, c] of this.clients) if (c.session === session) this.drop(ws, c, code, reason);
   }
 
+  sessions(): string[] {
+    return [...this.clients.values()].flatMap((c) => (c.session ? [c.session] : []));
+  }
+
   /** Disconnects everyone; pending edits are dropped when `discard` (content was replaced). */
   evict(code: number, reason: string, discard = false): void {
     if (discard) {
@@ -562,6 +573,13 @@ export function kickUser(userId: string, code: number, reason: string): void {
 /** Closes the board sockets opened with a revoked session. */
 export function kickSession(session: string, code: number, reason: string): void {
   for (const r of rooms.values()) (r as Room).kickSession(session, code, reason);
+}
+
+/** A socket must not outlive the session that opened it (expired, or its account suspended). */
+export function recheckRoomSessions(): void {
+  const open = new Set<string>();
+  for (const r of rooms.values()) for (const s of (r as Room).sessions()) open.add(s);
+  for (const s of deadSessions(open)) kickSession(s, 4001, "session terminée");
 }
 
 export function flushAllRooms(): void {

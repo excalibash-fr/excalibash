@@ -151,9 +151,18 @@ export const agentHooks: AgentHooks = { hello: [], message: [], disconnect: [] }
 export function sendAgent(machineId: string, msg: object): boolean {
   const a = agents.get(machineId);
   if (!a || a.ws.readyState !== WebSocket.OPEN) return false;
+  if (a.ws.bufferedAmount > MAX_BUFFERED) {
+    a.ws.terminate();
+    return false;
+  }
   a.ws.send(JSON.stringify(msg));
   return true;
 }
+
+// Agents send output in pieces of a few dozen KB; a machine must not make the server hold or relay more.
+const MAX_OUTPUT = 1024 * 1024;
+/** An agent that reads nothing any more is cut rather than buffered for without bound. */
+const MAX_BUFFERED = 128 * 1024 * 1024;
 
 function appendScrollback(t: Term, chunk: Chunk): void {
   t.scrollback.push(chunk);
@@ -428,6 +437,7 @@ function onAgentMessage(machineId: string, msg: any): void {
       break;
     case "output": {
       if (!t || t.machineId !== machineId || typeof msg.d !== "string" || typeof msg.gen !== "string" || typeof msg.seq !== "number") return;
+      if (msg.d.length > MAX_OUTPUT || msg.gen.length > 64) return;
       const chunk = { gen: msg.gen, seq: msg.seq, d: msg.d };
       appendScrollback(t, chunk);
       broadcastToBoard(t.boardId, { t: "term.data", id: t.id, ...chunk });

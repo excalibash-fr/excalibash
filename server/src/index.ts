@@ -6,14 +6,14 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { config } from "./config.ts";
 import { currentSessionHash, pruneSessions, userFromRequest } from "./auth.ts";
-import { HttpError, publicUrl, clientNet } from "./http.ts";
+import { HttpError, bodyBudget, publicUrl, clientNet } from "./http.ts";
 import { announceSetup, authApi } from "./api/auth.ts";
 import { itemsApi } from "./api/items.ts";
 import { publicApi } from "./api/links.ts";
 import { machinesApi } from "./api/machines.ts";
 import { adminApi } from "./api/admin.ts";
 import { getItem, isTrashed, roleOn } from "./access.ts";
-import { joinBoard, flushAllRooms } from "./rooms.ts";
+import { joinBoard, flushAllRooms, recheckRoomSessions } from "./rooms.ts";
 import { authenticateAgent, handleAgent } from "./terminals.ts";
 import { installScript, uninstallScript, updateScript } from "./install.ts";
 import { pairScriptWindows, uninstallScriptWindows } from "./installWindows.ts";
@@ -109,8 +109,25 @@ const withBody = (req: Request, _res: Response, next: NextFunction) => {
   req.body ??= {};
   next();
 };
-const small = [express.json({ limit: "256kb" }), withBody];
-const large = [express.json({ limit: "200mb" }), withBody];
+// Compressed bodies are refused: a few KB could unfold to the whole limit.
+const small = [express.json({ limit: "256kb", inflate: false }), withBody];
+const MB = 1024 * 1024;
+/** The routes that carry whole boards or libraries, with what each may weigh. */
+const LARGE: [method: string, path: RegExp, limit: number][] = [
+  ["POST", /^\/items\/?$/, 200 * MB],
+  ["POST", /^\/items\/[^/]+\/revoke\/?$/, 200 * MB],
+  ["PUT", /^\/library\/?$/, 32 * MB],
+  ["PUT", /^\/items\/[^/]+\/preview\/?$/, 9 * MB],
+  ["PUT", /^\/machine-folders\/?$/, 2 * MB],
+];
+const large = LARGE.map(([method, path, limit]) => ({ method, path, gate: bodyBudget(limit, (req) => `user:${req.user!.id}`), parse: express.json({ limit, inflate: false }) }));
+const itemsBody = (req: Request, res: Response, next: NextFunction) => {
+  const l = large.find((l) => l.method === req.method && l.path.test(req.path));
+  const user = l && userFromRequest(req);
+  if (!l || !user) return small[0]!(req, res, next);
+  req.user = user;
+  l.gate(req, res, (e?: unknown) => (e ? next(e) : l.parse(req, res, next)));
+};
 // Public metadata: the newest published agent release (the agents check its signature themselves).
 app.get("/api/agent/latest", (_req, res) => {
   res.set("Cache-Control", "no-store").json(latestRelease());
@@ -123,7 +140,7 @@ app.use("/api/admin", small, adminApi);
 app.use("/api/account", small, accountApi);
 app.use("/api/tunnels", small, tunnelsApi);
 app.use("/api/public", publicApi);
-app.use("/api", (req, res, next) => (userFromRequest(req) ? large : small)[0]!(req, res, next), withBody, itemsApi);
+app.use("/api", itemsBody, withBody, itemsApi);
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "Introuvable" });
 });
@@ -212,7 +229,9 @@ if (existsSync(config.webDir)) {
   console.warn(`[web] ${config.webDir} absent — lance le frontend avec \`npm run dev\` dans web/`);
 }
 
-const boardWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
+const boardWss = new WebSocketServer({ noServer: true, maxPayload: 64 * MB });
+// Viewers only send pointers, presence and subscriptions.
+const viewerWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 // Web tunnel responses (up to ~48 MB of body, base64) travel on the agent socket.
 const agentWss = new WebSocketServer({ noServer: true, maxPayload: 72 * 1024 * 1024 });
 
@@ -254,7 +273,7 @@ function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const item = getItem(url.searchParams.get("board") ?? "");
     const role = item ? roleOn(user.id, item.id) : undefined;
     if (!item || item.kind !== "board" || !role || isTrashed(item.id)) return reject(403, "Forbidden");
-    boardWss.handleUpgrade(req, socket, head, (ws) => onSocket(ws, () => joinBoard(ws, user, item.id, role, currentSessionHash(req))));
+    (role === "viewer" ? viewerWss : boardWss).handleUpgrade(req, socket, head, (ws) => onSocket(ws, () => joinBoard(ws, user, item.id, role, currentSessionHash(req))));
     return;
   }
 
@@ -275,6 +294,7 @@ process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
 setInterval(pruneSessions, 3600_000).unref();
+setInterval(recheckRoomSessions, 30_000).unref();
 
 // Last resort: one bad message or timer must not take every board, terminal and tunnel down with it.
 // Handlers catch what they expect; this only logs what slipped through.

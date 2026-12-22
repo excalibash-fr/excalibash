@@ -11,6 +11,18 @@ function numEnv(name: string, fallback: number): number {
   return n;
 }
 
+/**
+ * TRUST_PROXY, in Express's "trust proxy" format: true, false, a number of hops, or addresses. Unset:
+ * local networks, except when this server is reached directly (its own TLS and no PUBLIC_URL): there, any
+ * machine of the local network could otherwise pass for another address.
+ */
+function trustProxyEnv(): boolean | number | string {
+  const raw = (process.env.TRUST_PROXY ?? "").trim();
+  if (!raw) return tlsMode === "auto" && !process.env.PUBLIC_URL ? "loopback" : "loopback, linklocal, uniquelocal";
+  if (/^(true|false)$/i.test(raw)) return raw.toLowerCase() === "true";
+  return /^\d+$/.test(raw) ? Number(raw) : raw;
+}
+
 const tlsMode = process.env.TLS || "auto";
 if (tlsMode !== "auto" && tlsMode !== "off") throw new Error(`TLS=${tlsMode} : valeurs possibles auto ou off`);
 
@@ -65,11 +77,8 @@ export const config = {
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
   },
-  /**
-   * Which proxies may set X-Forwarded-*: by default only local/private networks (a reverse proxy
-   * on the host or in Docker), so internet clients cannot spoof their IP or the protocol.
-   */
-  trustProxy: process.env.TRUST_PROXY ?? "loopback, linklocal, uniquelocal",
+  /** Which proxies may set X-Forwarded-*: internet clients must not choose their IP or the protocol. */
+  trustProxy: trustProxyEnv(),
   sessionDays: Number(process.env.SESSION_DAYS ?? 30),
   /**
    * Web tunnels are served from a *separate origin* (another port, or PROXY_URL behind a reverse

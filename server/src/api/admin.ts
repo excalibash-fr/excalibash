@@ -109,7 +109,7 @@ adminApi.get("/", async (_req, res) => {
   };
   const invites = db
     .prepare(
-      `SELECT i.token_hash AS id, i.note, i.expires_at AS expiresAt, i.created_at AS createdAt, u.name AS usedBy
+      `SELECT i.token_hash AS id, i.note, i.expires_at AS expiresAt, i.created_at AS createdAt, CASE WHEN i.used_at IS NOT NULL THEN COALESCE(u.name, 'un compte supprimé') END AS usedBy
        FROM invites i LEFT JOIN users u ON u.id = i.used_by ORDER BY i.created_at DESC LIMIT 50`,
     )
     .all();

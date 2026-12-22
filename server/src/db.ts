@@ -1,12 +1,21 @@
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { config } from "./config.ts";
 
 const SCHEMA_VERSION = 2;
 
+// Emails, key salts and the server secret are in there: for the server's user only, whatever the host's umask.
+process.umask(0o077);
 mkdirSync(dirname(config.dbPath), { recursive: true });
+for (const suffix of ["", "-wal", "-shm"]) {
+  try {
+    if (existsSync(config.dbPath + suffix)) chmodSync(config.dbPath + suffix, 0o600);
+  } catch (e) {
+    console.warn(`[db] droits de ${config.dbPath + suffix} non restreints : ${(e as Error).message}`);
+  }
+}
 
 // Databases from before end-to-end encryption cannot be migrated: their content was never encrypted
 // client-side. Keep them aside instead of mixing plaintext with the new model.
@@ -282,6 +291,28 @@ CREATE TABLE IF NOT EXISTS board_doc_updates (
   FOREIGN KEY (board_id, doc_id) REFERENCES board_docs(board_id, doc_id) ON DELETE CASCADE
 );
 `);
+
+// An invite is spent for good, even once the account it made is deleted.
+addColumn("invites", "used_at", "INTEGER", "UPDATE invites SET used_at = created_at WHERE used_by IS NOT NULL");
+// When the account took its present name: a name login goes to the first who had it.
+addColumn("users", "name_since", "INTEGER", "UPDATE users SET name_since = created_at");
+// Who proved knowing whose email (found them by it): the others never learn it, even by sharing with them.
+// Whoever already shared something saw the address: kept.
+if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'known_emails'").get()) {
+  db.exec(`
+CREATE TABLE known_emails (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  contact_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, contact_id)
+);
+CREATE INDEX known_emails_contact ON known_emails(contact_id);
+INSERT OR IGNORE INTO known_emails SELECT i.owner_id, g.user_id FROM items i JOIN grants g ON g.item_id = i.id WHERE g.user_id != i.owner_id;
+INSERT OR IGNORE INTO known_emails SELECT m.owner_id, s.user_id FROM machines m JOIN machine_shares s ON s.machine_id = m.id;
+`);
+}
+
+/** For `… IN (SELECT value FROM json_each(?))`: a list of any length (SQLite caps bound parameters at 32,766). */
+export const jsonIds = (ids: Iterable<string>): string => JSON.stringify([...ids]);
 
 export function newId(bytes = 12): string {
   return randomBytes(bytes).toString("base64url");

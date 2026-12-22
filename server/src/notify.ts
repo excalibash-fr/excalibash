@@ -1,7 +1,8 @@
 import type { Request } from "express";
-import { db } from "./db.ts";
+import { db, jsonIds } from "./db.ts";
+import { rateLimit } from "./auth.ts";
 import { emailEnabled, sendMail } from "./mailer.ts";
-import { mailLink } from "./http.ts";
+import { logText, mailLink } from "./http.ts";
 import type { MailBody } from "./mailTemplate.ts";
 
 /**
@@ -37,12 +38,12 @@ export function usersWithAccess(itemIds: string[]): string[] {
   const rows = db
     .prepare(
       `WITH RECURSIVE anc(id, parent_id, depth) AS (
-         SELECT id, parent_id, 0 FROM items WHERE id IN (${itemIds.map(() => "?").join(",")})
+         SELECT id, parent_id, 0 FROM items WHERE id IN (SELECT value FROM json_each(?))
          UNION SELECT i.id, i.parent_id, anc.depth + 1 FROM items i JOIN anc ON i.id = anc.parent_id WHERE anc.depth < 128
        )
        SELECT DISTINCT g.user_id AS id FROM grants g JOIN anc ON anc.id = g.item_id`,
     )
-    .all(...itemIds) as { id: string }[];
+    .all(jsonIds(itemIds)) as { id: string }[];
   return rows.map((r) => r.id);
 }
 
@@ -56,14 +57,17 @@ export function notify(req: Request, userIds: string[], event: NotifyEvent, subj
   if (!emailEnabled() || !userIds.length) return;
   const ids = [...new Set(userIds)];
   const rows = db
-    .prepare(`SELECT id, email, notify FROM users WHERE suspended = 0 AND email_verified = 1 AND id IN (${ids.map(() => "?").join(",")})`)
-    .all(...ids) as { id: string; email: string; notify: string }[];
+    .prepare(`SELECT id, email, notify FROM users WHERE suspended = 0 AND email_verified = 1 AND id IN (SELECT value FROM json_each(?))`)
+    .all(jsonIds(ids)) as { id: string; email: string; notify: string }[];
   const footer = {
     text: "Tu reçois cet email parce que cette notification est activée sur ton compte.",
     link: mailLink(req, "/account", "Gérer mes notifications"),
   };
   for (const r of rows) {
     if (!readPrefs(r.notify)[event]) continue;
-    sendMail(r.email, subject, { ...body(r.id === req.user?.id), footer }).catch((e) => console.error(`[mail] notification ${event} : ${(e as Error).message}`));
+    // Sharing and unsharing in a loop must not flood someone's mailbox, nor burn the instance's mail reputation.
+    const from = req.user?.id;
+    if (from && from !== r.id && (!rateLimit(`mail:${from}:${r.id}`, 20, 3600_000) || !rateLimit(`mail:${from}`, 200, 3600_000))) continue;
+    sendMail(r.email, subject, { ...body(r.id === req.user?.id), footer }).catch((e) => console.error(`[mail] notification ${event} : ${logText(e)}`));
   }
 }

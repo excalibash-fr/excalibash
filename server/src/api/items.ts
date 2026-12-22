@@ -1,11 +1,11 @@
 import { Router, type Request } from "express";
-import { db, isClientId, tx } from "../db.ts";
-import { requireUser, getUserRow } from "../auth.ts";
+import { db, isClientId, jsonIds, tx } from "../db.ts";
+import { requireUser, getUserRow, knowsEmail } from "../auth.ts";
 import { atLeast, getItem, isTrashed, roleOn, subtree, visibleItems, type ItemRow, type Role } from "../access.ts";
 import { activeTerminalCount, dropBoardTerminals, dropTerminals, rekeyTerminal, terminalsOfBoards } from "../terminals.ts";
 import { evictRoom, flushRoom } from "../rooms.ts";
 import { dropBoardTunnels, dropTunnels, rekeyTunnel, tunnelsOfBoards } from "../tunnels.ts";
-import { HttpError, blob, mailLink, pid } from "../http.ts";
+import { HttpError, blob, mailLink, mailName, pid, sendWithContent } from "../http.ts";
 import { purgeHistory } from "../history.ts";
 import { MAX_DOC_BYTES, MAX_DOCS_PER_BOARD, MAX_SNAPSHOT, createDocs, isDocId, listDocs, replaceDocs, type NewDoc, type RotatedDoc } from "../docs.ts";
 import { kindLabel, notify, usersWithAccess } from "../notify.ts";
@@ -34,6 +34,9 @@ function files(v: unknown): Record<string, string> {
   for (const [k, c] of Object.entries(v)) out[k.slice(0, 128)] = blob(c, 32 * 1024 * 1024);
   return out;
 }
+
+/** Items one person may own: everything that walks a tree stays quick, whoever fills it (an editor can too). */
+const MAX_ITEMS = 50_000;
 
 function need(req: Request, min: Role): { item: ItemRow; role: Role } {
   const item = getItem(pid(req));
@@ -146,6 +149,7 @@ itemsApi.post("/items", (req, res) => {
     ownerId = parent.owner_id;
     keyWrap = blob(b.keyWrap, 200);
   }
+  if ((db.prepare("SELECT COUNT(*) AS n FROM items WHERE owner_id = ?").get(ownerId) as { n: number }).n >= MAX_ITEMS) throw new HttpError(400, "Trop d'éléments : supprimes-en avant d'en créer");
   const ownerKey = b.parentId ? null : blob(b.ownerKey, 300);
   const els = entries(b.board?.elements);
   const fls = files(b.board?.files);
@@ -239,7 +243,7 @@ itemsApi.delete("/items/:id", (req, res) => {
   const done = permanent ? "supprimé définitivement" : "mis à la corbeille";
   notify(req, recipients, "itemDeleted", `Excalibash : ${what} a été ${permanent ? "supprimé" : "mis à la corbeille"}`, (self) => ({
     title: permanent ? `${what[0].toUpperCase()}${what.slice(1)} a été supprimé` : `${what[0].toUpperCase()}${what.slice(1)} est dans la corbeille`,
-    lines: [self ? `Tu as ${done} ${what}.` : `**${req.user!.name}** a ${done} ${what} auquel tu as accès.`],
+    lines: [self ? `Tu as ${done} ${what}.` : `**${mailName(req.user!.name)}** a ${done} ${what} auquel tu as accès.`],
     button: permanent ? undefined : mailLink(req, "/", "Ouvrir Excalibash"),
     note: permanent
       ? "La suppression est définitive : le contenu chiffré a été effacé du serveur."
@@ -267,7 +271,7 @@ itemsApi.get("/items/:id/content", (req, res) => {
   if (item.kind !== "board") throw new HttpError(400, "Ce n'est pas un tableau");
   flushRoom(item.id);
   const row = db.prepare("SELECT elements, files FROM boards WHERE id = ?").get(item.id) as { elements: string; files: string };
-  res.json({ epoch: item.key_epoch, elements: JSON.parse(row.elements), files: JSON.parse(row.files) });
+  sendWithContent(res, row, { epoch: item.key_epoch });
 });
 
 // ---- Shared documents (ciphertext only; see docs.ts) ----------------------------------------
@@ -328,15 +332,18 @@ itemsApi.get("/items/:id/grants", (req, res) => {
   const { item } = need(req, "viewer");
   const grants = db
     .prepare(
-      `SELECT g.user_id AS userId, g.role, u.name, u.email, u.public_key AS publicKey, u.color
+      `SELECT g.user_id AS userId, g.role, u.name, u.email, u.public_key AS publicKey, u.color, u.findable_email
        FROM grants g JOIN users u ON u.id = g.user_id WHERE g.item_id = ? ORDER BY g.created_at`,
     )
-    .all(item.id) as { userId: string; email: string | null }[];
-  // Only the owner (who chose who to share with) sees co-members' emails; everyone else
-  // gets their own email at most. Avoids leaking addresses to any viewer and keeps the
+    .all(item.id) as { userId: string; email: string; findable_email: number }[];
+  // Only the owner sees co-members' emails, and only those they may know (sharing with someone found by
+  // name doesn't reveal their hidden address); everyone else gets their own email at most. Avoids leaking addresses to any viewer and keeps the
   // findable_email privacy choice meaningful. The sharing UI is owner-only anyway.
   const isOwner = item.owner_id === req.user!.id;
-  const safe = grants.map((g) => (isOwner || g.userId === req.user!.id ? g : { ...g, email: null }));
+  const safe = grants.map(({ findable_email, email, ...g }) => ({
+    ...g,
+    email: g.userId === req.user!.id || (isOwner && knowsEmail(req.user!.id, { id: g.userId, findable_email })) ? email : null,
+  }));
   res.json({ ownerId: item.owner_id, grants: safe });
 });
 
@@ -357,10 +364,10 @@ itemsApi.put("/items/:id/grants/:userId", (req, res) => {
   evictBoards(subtree(item.id), 4410, "droits modifiés");
   recheckBoardSessions(boardIdsOf(subtree(item.id)));
   if (isNew) {
-    notify(req, [target.id], "itemShared", `Excalibash : ${req.user!.name} t'a partagé ${kindLabel(item.kind)}`, () => ({
-      title: `${req.user!.name} t'a partagé ${kindLabel(item.kind)}`,
+    notify(req, [target.id], "itemShared", `Excalibash : ${mailName(req.user!.name)} t'a partagé ${kindLabel(item.kind)}`, () => ({
+      title: `${mailName(req.user!.name)} t'a partagé ${kindLabel(item.kind)}`,
       lines: [
-        `**${req.user!.name}** t'a donné accès à ${kindLabel(item.kind)} en ${role === "editor" ? "**modification**" : "**lecture seule**"}.`,
+        `**${mailName(req.user!.name)}** t'a donné accès à ${kindLabel(item.kind)} en ${role === "editor" ? "**modification**" : "**lecture seule**"}.`,
         "Tu le trouves dans « Partagés avec moi ».",
       ],
       button: mailLink(req, "/shared", "Voir mes partages"),
@@ -383,18 +390,19 @@ itemsApi.post("/items/:id/transfer", (req, res) => {
   if (!grant || grant.role === "owner") throw new HttpError(400, "Cette personne doit déjà avoir accès à cet élément");
   const all = subtree(item.id);
   tx(() => {
-    db.prepare(`UPDATE items SET owner_id = ? WHERE id IN (${all.map(() => "?").join(",")})`).run(to, ...all.map((i) => i.id));
+    const ids = jsonIds(all.map((i) => i.id));
+    db.prepare("UPDATE items SET owner_id = ? WHERE id IN (SELECT value FROM json_each(?))").run(to, ids);
     db.prepare("UPDATE grants SET role = 'owner' WHERE item_id = ? AND user_id = ?").run(item.id, to);
     db.prepare("UPDATE grants SET role = 'editor' WHERE item_id = ? AND user_id = ?").run(item.id, uid);
     // An owner grant can linger below the root (an item an editor moved in keeps its owner's grant):
     // the giver keeps no owner role anywhere in what they gave.
-    db.prepare(`UPDATE grants SET role = 'editor' WHERE role = 'owner' AND user_id = ? AND item_id IN (${all.map(() => "?").join(",")})`).run(uid, ...all.map((i) => i.id));
+    db.prepare("UPDATE grants SET role = 'editor' WHERE role = 'owner' AND user_id = ? AND item_id IN (SELECT value FROM json_each(?))").run(uid, ids);
   });
   evictBoards(all, 4410, "droits modifiés");
   recheckBoardSessions(boardIdsOf(all));
-  notify(req, [to], "itemTransferred", `Excalibash : ${req.user!.name} t'a donné ${kindLabel(item.kind)}`, () => ({
-    title: `${req.user!.name} t'a donné ${kindLabel(item.kind)}`,
-    lines: [`**${req.user!.name}** t'a transféré ${kindLabel(item.kind)} : tu en es maintenant **propriétaire**.`, "Il est rangé dans « Mes fichiers »."],
+  notify(req, [to], "itemTransferred", `Excalibash : ${mailName(req.user!.name)} t'a donné ${kindLabel(item.kind)}`, () => ({
+    title: `${mailName(req.user!.name)} t'a donné ${kindLabel(item.kind)}`,
+    lines: [`**${mailName(req.user!.name)}** t'a transféré ${kindLabel(item.kind)} : tu en es maintenant **propriétaire**.`, "Il est rangé dans « Mes fichiers »."],
     button: mailLink(req, "/", "Ouvrir mes fichiers"),
   }));
   res.json({ ok: true });
@@ -408,8 +416,6 @@ itemsApi.get("/items/:id/rotation", (req, res) => {
   const all = subtree(item.id);
   const boards = boardIdsOf(all);
   for (const id of boards) flushRoom(id);
-  const ids = all.map((i) => i.id);
-  const marks = ids.map(() => "?").join(",");
   res.json({
     snapshotAt: Date.now(),
     items: all.map((i) => ({ id: i.id, kind: i.kind, parentId: i.parent_id, encName: i.enc_name, keyWrap: i.key_wrap, epoch: i.key_epoch })),
@@ -435,12 +441,14 @@ itemsApi.get("/items/:id/rotation", (req, res) => {
       keyForAgent: t.keyForAgent,
       encLabel: t.encLabel,
     })),
-    grants: db
-      .prepare(
-        `SELECT g.item_id AS itemId, g.user_id AS userId, g.role, u.email, u.public_key AS publicKey
-         FROM grants g JOIN users u ON u.id = g.user_id WHERE g.item_id IN (${marks})`,
-      )
-      .all(...ids),
+    grants: (
+      db
+        .prepare(
+          `SELECT g.item_id AS itemId, g.user_id AS userId, g.role, u.name, u.email, u.public_key AS publicKey, u.findable_email
+           FROM grants g JOIN users u ON u.id = g.user_id WHERE g.item_id IN (SELECT value FROM json_each(?))`,
+        )
+        .all(jsonIds(all.map((i) => i.id))) as { userId: string; email: string; findable_email: number }[]
+    ).map(({ findable_email, email, ...g }) => ({ ...g, email: knowsEmail(uid, { id: g.userId, findable_email }) ? email : null })),
   });
 });
 
@@ -473,7 +481,7 @@ itemsApi.post("/items/:id/revoke", (req, res) => {
   if (items.length !== allIds.size || !items.every((i: any) => allIds.has(i.id))) throw new HttpError(400, "Rotation incomplète (éléments)");
   if (boardsIn.length !== boards.size || !boardsIn.every((b: any) => boards.has(b.id))) throw new HttpError(400, "Rotation incomplète (tableaux)");
   const remaining = (
-    db.prepare(`SELECT item_id, user_id FROM grants WHERE item_id IN (${[...allIds].map(() => "?").join(",")})`).all(...allIds) as {
+    db.prepare("SELECT item_id, user_id FROM grants WHERE item_id IN (SELECT value FROM json_each(?))").all(jsonIds(allIds)) as {
       item_id: string;
       user_id: string;
     }[]
@@ -542,9 +550,9 @@ itemsApi.post("/items/:id/revoke", (req, res) => {
   for (const t of rekeyedWebs) rekeyTunnel(t.id, t.keyForBoard, t.keyForAgent, t.encLabel);
   // The board links went with the old keys: sessions they allowed are closed too.
   recheckBoardSessions(boards);
-  notify(req, [revoked], "accessRevoked", `Excalibash : ${req.user!.name} t'a retiré un accès`, () => ({
+  notify(req, [revoked], "accessRevoked", `Excalibash : ${mailName(req.user!.name)} t'a retiré un accès`, () => ({
     title: "Un accès t'a été retiré",
-    lines: [`**${req.user!.name}** t'a retiré l'accès à ${kindLabel(item.kind)} partagé avec toi.`],
+    lines: [`**${mailName(req.user!.name)}** t'a retiré l'accès à ${kindLabel(item.kind)} partagé avec toi.`],
     note: "Ses clés ont été renouvelées : ce qui y sera écrit désormais ne te sera plus lisible.",
   }));
   res.json({ ok: true });

@@ -6,7 +6,7 @@ import { config } from "./config.ts";
 import { db } from "./db.ts";
 import { rateLimit, readCookie } from "./auth.ts";
 import { atLeast, isTrashed, roleOn } from "./access.ts";
-import { clientNet } from "./http.ts";
+import { bodyBudget, clientAddress, clientNet } from "./http.ts";
 import { logPath, securityEvent } from "./securityLog.ts";
 import { checkTunnelSession, createTunnelSession, recheckSessions, redeemTicket, type TunnelSession } from "./tunnelSessions.ts";
 import type { IncomingMessage } from "node:http";
@@ -136,10 +136,11 @@ const isBlocked = (ip: string): boolean => (blockedUntil.get(ip) ?? 0) > Date.no
  * address are journaled but not counted again.
  */
 function refuse(ip: string, reason: Reason, id: string | undefined, path: string, block: boolean): void {
-  securityEvent("tunnel_denied", { reason, ip, host: id ? id.slice(0, 8) : "-", path: logPath(path) });
   const now = Date.now();
   if (now - burst.start >= 60_000) burst = { start: now, n: 0, alerted: false };
   burst.n++;
+  // Past the alert, single refusals are only counted: a flood must not fill the disk through the journal.
+  if (burst.n <= BURST_PER_MINUTE) securityEvent("tunnel_denied", { reason, ip, host: id ? id.slice(0, 8) : "-", path: logPath(path) });
   if (burst.n > BURST_PER_MINUTE && !burst.alerted) {
     burst.alerted = true;
     securityEvent("tunnel_denied_burst", { count: burst.n, window: "60s" });
@@ -164,16 +165,13 @@ setInterval(() => {
   for (const [k, t] of blockedUntil) if (t <= now) blockedUntil.delete(k);
 }, 60_000).unref();
 
-const LOCAL_PEER = /^(::1$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|f[cd]|fe80|::ffff:(127|10|192\.168)\.)/i;
+const trust = express().set("trust proxy", config.trustProxy).get("trust proxy fn") as (addr: string, hop: number) => boolean;
 
-/** Address of the viewer; X-Forwarded-For counts only when a local reverse proxy relays it. */
-function clientIp(req: IncomingMessage): string {
-  const peer = req.socket.remoteAddress ?? "?";
-  const fwd = req.headers["x-forwarded-for"];
-  // The last entry is the one our proxy added; earlier ones come from the client and can be anything.
-  if (config.trustProxy !== "false" && LOCAL_PEER.test(peer) && typeof fwd === "string") return fwd.split(",").at(-1)!.trim() || peer;
-  return peer;
-}
+/** Address of the viewer (network, for IPv6), as `req.ip` gives it on the routes. */
+const clientIp = (req: IncomingMessage): string => clientNet(clientAddress(req, trust));
+
+const RELAY_BODY = 64 * 1024 * 1024;
+const relayBody = [bodyBudget(RELAY_BODY, (req) => `tunnel:${req.params.id}`), express.json({ limit: RELAY_BODY, inflate: false })];
 
 // ---- Subdomain mode: who may reach which tunnel ---------------------------------------------
 
@@ -272,7 +270,7 @@ function hostApp(): express.Express {
     if (!session(req)) return deny(req, res, "no_session");
     next();
   };
-  app.post("/eb-proxy/req/:id", relayGate, express.json({ limit: "64mb" }), (req, res) => relayRequest((req as HostRequest).tunnel!.id, req.body, res));
+  app.post("/eb-proxy/req/:id", relayGate, relayBody, (req: Request, res: Response) => relayRequest((req as HostRequest).tunnel!.id, req.body, res));
 
   // Anything else, before the service worker controls the page: the boot page.
   app.get(/.*/, sendBootPage);
@@ -294,10 +292,11 @@ const NOT_FOUND = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: cl
 const socketWss = new WebSocketServer({ noServer: true, maxPayload: 24 * 1024 * 1024 });
 
 function pathUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
-  const ip = clientNet(clientIp(req));
+  const ip = clientIp(req);
   const reject = (code: number, text: string): void => {
     socket.end(`HTTP/1.1 ${code} ${text}\r\nConnection: close\r\n\r\n`);
   };
+  if (!rateLimit(`proxyws:${ip}`, 600)) return reject(429, "Too Many Requests");
   const path = (req.url ?? "/").split("?")[0]!;
   const m = new URL(req.url ?? "/", "http://x").pathname.match(/^\/eb-proxy\/ws\/([^/]+)$/);
   if (!m || !isClientId(m[1])) {
@@ -316,7 +315,6 @@ function pathUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     refuse(ip, "bad_origin", id, path, false);
     return reject(403, "Forbidden");
   }
-  if (!rateLimit(`proxyws:${clientIp(req)}`, 600)) return reject(429, "Too Many Requests");
   if (!tunnelExists(id)) {
     refuse(ip, "unknown_tunnel", id, path, false);
     return reject(404, "Not Found");
@@ -333,7 +331,7 @@ function pathUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
 }
 
 function hostUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
-  const ip = clientNet(clientIp(req));
+  const ip = clientIp(req);
   const path = (req.url ?? "/").split("?")[0]!;
   const deny = (reason: Reason, id?: string): void => {
     refuse(ip, reason, id, path, true);
@@ -343,7 +341,7 @@ function hostUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
   if (!secretOk(req.headers["x-tunnel-auth"])) return deny("bad_secret");
   const t = tunnelOfHost(req.headers["x-tunnel-host"]);
   if (typeof t === "string") return deny(t);
-  if (!rateLimit(`proxyws:${clientIp(req)}`, 600) || !rateLimit(`proxyid:${t.id}`, 6000)) return void socket.end("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  if (!rateLimit(`proxyws:${ip}`, 600) || !rateLimit(`proxyid:${t.id}`, 6000)) return void socket.end("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
   let pathname = "";
   try {
     pathname = new URL(req.url ?? "/", "http://x").pathname;
@@ -378,7 +376,7 @@ function pathApp(): express.Express {
   /** Rejects unknown tunnels and floods before reading the body: this origin has no authentication. */
   function tunnelGuard(req: Request, res: express.Response, next: express.NextFunction) {
     const id = String(req.params.id);
-    if (!rateLimit(`proxy:${req.ip}`, 2000)) {
+    if (!rateLimit(`proxy:${clientNet(req.ip ?? "?")}`, 2000)) {
       res.status(429).json({ error: "trop de requêtes" });
       return;
     }
@@ -394,7 +392,7 @@ function pathApp(): express.Express {
     next();
   }
 
-  app.post("/eb-proxy/req/:id", tunnelGuard, express.json({ limit: "64mb" }), (req, res) => relayRequest(String(req.params.id), req.body, res));
+  app.post("/eb-proxy/req/:id", tunnelGuard, relayBody, (req: Request, res: Response) => relayRequest(String(req.params.id), req.body, res));
 
   // Anything else, before the service worker controls the page: the boot page.
   app.get(/.*/, sendBootPage);

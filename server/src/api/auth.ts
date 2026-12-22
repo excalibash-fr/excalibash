@@ -1,6 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { db, getSetting, isClientId } from "../db.ts";
+import { db, getSetting, isClientId, tx } from "../db.ts";
 import {
   createSession,
   currentSessionHash,
@@ -10,6 +10,7 @@ import {
   findUserForLogin,
   getUserRow,
   hashSecret,
+  knowsEmail,
   pickColor,
   type UserRow,
   rateLimit,
@@ -23,7 +24,7 @@ import {
   burnVerifyAsync,
   hashSecretAsync,
 } from "../auth.ts";
-import { HttpError, blob, mailLink, str } from "../http.ts";
+import { HttpError, blob, displayName, logText, mailLink, str } from "../http.ts";
 import { config } from "../config.ts";
 import { emailEnabled, sendVerificationCode, verificationRequired } from "../mailer.ts";
 import { notify } from "../notify.ts";
@@ -50,7 +51,9 @@ const normalizeCode = (code: unknown) =>
 /** Prints the setup code while the instance has no account (called at startup). */
 export function announceSetup() {
   if (userCount() > 0) return;
-  setupCode ??= normalizeCode(config.setupCode) || Array.from({ length: 8 }, () => SETUP_ALPHABET[randomInt(SETUP_ALPHABET.length)]).join("");
+  const chosen = normalizeCode(config.setupCode);
+  if (chosen && chosen.length < 8 && !setupCode) console.warn("[config] SETUP_CODE trop court (8 lettres ou chiffres au moins) : ignoré, un code aléatoire le remplace");
+  setupCode ??= (chosen.length >= 8 && chosen) || Array.from({ length: 8 }, () => SETUP_ALPHABET[randomInt(SETUP_ALPHABET.length)]).join("");
   console.log(`Code d'installation (création du compte administrateur) : ${setupCode.slice(0, 4)}-${setupCode.slice(4)}`);
 }
 
@@ -88,11 +91,18 @@ async function issueCode(id: string, email: string) {
   await sendVerificationCode(email, code);
 }
 
+/** Forgets an account whose email was never verified (it never opened a session): its invite can be used again. */
+function dropPending(id: string) {
+  tx(() => {
+    db.prepare("UPDATE invites SET used_by = NULL, used_at = NULL WHERE used_by = ?").run(id);
+    db.prepare("DELETE FROM users WHERE id = ? AND email_verified = 0").run(id);
+  });
+}
+
 // Unverified accounts are not kept for more than a day.
 setInterval(() => {
   const old = Date.now() - 24 * 3600_000;
-  db.prepare("UPDATE invites SET used_by = NULL WHERE used_by IN (SELECT id FROM users WHERE email_verified = 0 AND created_at < ?)").run(old);
-  db.prepare("DELETE FROM users WHERE email_verified = 0 AND created_at < ?").run(old);
+  for (const { id } of db.prepare("SELECT id FROM users WHERE email_verified = 0 AND created_at < ?").all(old) as { id: string }[]) dropPending(id);
 }, 3600_000).unref();
 
 authApi.get("/challenge", (req, res) => {
@@ -112,17 +122,23 @@ authApi.post("/prelogin", (req, res) => {
   res.json({ salt: found ? (found.byName ? found.row.name_salt : found.row.kdf_salt) : fakeSalt(login) });
 });
 
-type InviteRow = { token_hash: string; expires_at: number; used_by: string | null };
+type InviteRow = { token_hash: string; expires_at: number; used_by: string | null; used_at: number | null };
 
 authApi.get("/invite/:token", (req, res) => {
   const inv = db.prepare("SELECT * FROM invites WHERE token_hash = ?").get(sha256(String(req.params.token))) as InviteRow | undefined;
-  res.json({ valid: !!inv && !inv.used_by && inv.expires_at > Date.now() });
+  res.json({ valid: !!inv && !inv.used_at && inv.expires_at > Date.now() });
 });
 
 authApi.post("/register", async (req, res) => {
   const b = req.body;
   if (b.website) throw new HttpError(400, "Requête invalide");
   if (!verifyPow(b.pow)) throw new HttpError(400, "Vérification anti-robot échouée, réessaie");
+  const email = str(b.email);
+  // Waiting for its code: whoever signs up with this address now takes its place (it may be a stranger's attempt).
+  const pendingOf = () => {
+    const r = findUserByEmail(email);
+    return r && !flags(r.id).email_verified ? r : undefined;
+  };
   let invite: InviteRow | undefined;
   if (userCount() === 0) {
     limit(`setup:${req.ip}`, 10, 600_000);
@@ -133,16 +149,16 @@ authApi.post("/register", async (req, res) => {
     }
   } else if (b.invite) {
     invite = db.prepare("SELECT * FROM invites WHERE token_hash = ?").get(sha256(String(b.invite))) as InviteRow | undefined;
-    if (!invite || invite.used_by || invite.expires_at < Date.now()) throw new HttpError(403, "Invitation invalide ou expirée");
+    if (!invite || (invite.used_at && (!invite.used_by || invite.used_by !== pendingOf()?.id)) || invite.expires_at < Date.now()) throw new HttpError(403, "Invitation invalide ou expirée");
   } else if (!registrationOpen()) {
     throw new HttpError(403, "Les inscriptions sont fermées : il faut une invitation");
   }
   // Counted only for sign-ups that are allowed: refused attempts can't use up these caps.
   limit(`reg:${req.ip}`, 5);
   if (!rateLimit("reg:global", config.registrationsPerHour, 3600_000)) throw new HttpError(429, "Trop d'inscriptions en ce moment, réessaie plus tard");
-  const email = str(b.email);
-  const name = str(b.name, 60);
+  const name = displayName(b.name);
   if (!isEmail(email)) throw new HttpError(400, "Email invalide");
+  if (emailEnabled()) limit(`mailto:${email.toLowerCase()}`, 10, 600_000);
   if (!name) throw new HttpError(400, "Nom requis");
   if (!isClientId(b.id)) throw new HttpError(400, "Identifiant invalide");
   // Hashed first (off the main thread): from the checks to the insert, nothing awaits, so two
@@ -150,16 +166,16 @@ authApi.post("/register", async (req, res) => {
   const authHash = await hashSecretAsync(blob(b.authKey, 100));
   const recoveryHash = await hashSecretAsync(blob(b.recoveryAuth, 100));
   const byName = await nameCreds(b);
-  const existing = findUserByEmail(email);
-  if (existing && emailEnabled() && !flags(existing.id).email_verified) {
-    throw new HttpError(409, "Un compte attend déjà la vérification de cet email : utilise « Renvoyer le code » ou réessaie dans 24 h");
-  }
-  if (existing || getUserRow(b.id)) throw new HttpError(409, "Cet email est déjà utilisé");
+  const waiting = pendingOf();
+  // The first account was made with the setup code: only that code (or a day's wait) makes another.
+  if (waiting?.is_admin) throw new HttpError(409, "Ce compte attend déjà la vérification de son email : utilise « Renvoyer le code » ou réessaie dans 24 h");
+  if (waiting && waiting.id !== b.id) dropPending(waiting.id);
+  if (findUserByEmail(email) || getUserRow(b.id)) throw new HttpError(409, "Cet email est déjà utilisé");
   const verify = verificationRequired();
   const first = userCount() === 0;
-  db.prepare(
-    `INSERT INTO users (id, email, name, auth_hash, kdf_salt, public_key, enc_private_key, recovery_enc_private_key, recovery_auth_hash, is_admin, color, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  const insert = () => db.prepare(
+    `INSERT INTO users (id, email, name, auth_hash, kdf_salt, public_key, enc_private_key, recovery_enc_private_key, recovery_auth_hash, is_admin, color, created_at, name_since)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     b.id,
     email,
@@ -173,18 +189,24 @@ authApi.post("/register", async (req, res) => {
     first ? 1 : 0,
     pickColor(userCount()),
     Date.now(),
+    Date.now(),
   );
+  tx(() => {
+    insert();
+    // Other sign-ups may have run since the invite was read: it is spent here, once.
+    if (invite && !db.prepare("UPDATE invites SET used_by = ?, used_at = ? WHERE token_hash = ? AND used_at IS NULL").run(b.id, Date.now(), invite.token_hash).changes) {
+      throw new HttpError(403, "Invitation invalide ou expirée");
+    }
+  });
   if (byName) setNameCreds(b.id, byName);
   if (first) setupCode = null;
-  if (invite) db.prepare("UPDATE invites SET used_by = ? WHERE token_hash = ?").run(b.id, invite.token_hash);
   if (verify) {
     db.prepare("UPDATE users SET email_verified = 0 WHERE id = ?").run(b.id);
     try {
       await issueCode(b.id, email);
     } catch (e) {
-      console.error(e);
-      db.prepare("UPDATE invites SET used_by = NULL WHERE used_by = ?").run(b.id);
-      db.prepare("DELETE FROM users WHERE id = ?").run(b.id);
+      console.error("[mail] code de vérification :", logText(e));
+      dropPending(b.id);
       throw new HttpError(502, "Impossible d'envoyer l'email de vérification, réessaie plus tard");
     }
     res.json({ needsVerification: true });
@@ -194,6 +216,7 @@ authApi.post("/register", async (req, res) => {
   res.json({ user: toUser(getUserRow(b.id)!) });
 });
 
+/** The code alone is not enough: whoever reads that mailbox may not be who signed up, so the password is proven too. */
 authApi.post("/verify", async (req, res) => {
   const email = str(req.body.email);
   const code = str(req.body.code, 12);
@@ -206,7 +229,9 @@ authApi.post("/verify", async (req, res) => {
     await failed("login", keys, row ? { account: row.id } : {});
     return new HttpError(400, "Code incorrect ou expiré");
   };
-  if (!row) throw await bad();
+  const proof = String(req.body.authKey ?? "");
+  if (!row) await burnVerifyAsync(proof);
+  if (!row || !(await verifySecretAsync(proof, row.auth_hash)) || !getUserRow(row.id)) throw await bad();
   const f = flags(row.id);
   if (f.email_verified || !f.verify_code_hash || !f.verify_expires || f.verify_expires < Date.now()) throw await bad();
   if (f.verify_attempts >= 5) {
@@ -233,19 +258,19 @@ authApi.post("/resend", async (req, res) => {
     try {
       await issueCode(row.id, row.email);
     } catch (e) {
-      console.error(e);
+      console.error("[mail] code de vérification :", logText(e));
     }
   }
   res.json({ ok: true });
 });
 
 authApi.post("/login", async (req, res) => {
-  // `email` is an email or a name: the account's email keys the limits and the lock, so trying
-  // both spellings of one account doesn't double the attempts.
+  // `email` is an email or a name. Limits and lock count what was typed, never the account it leads to: a lock
+  // shared by a name and its email would tell which email goes with a name.
   const login = str(req.body.email);
   const found = findUserForLogin(login);
   const row = found?.row;
-  const account = (row ? row.email : login.trim()).toLowerCase();
+  const account = login.trim().toLowerCase();
   limit(`login:${req.ip}`, 20);
   limit(`login:${account}`, 8);
   const keys = { account, ip: req.ip! };
@@ -425,8 +450,11 @@ authApi.get("/keys", (req, res) => {
 });
 
 authApi.patch("/me", (req, res) => {
-  const name = str(req.body.name, 60);
-  if (name) db.prepare("UPDATE users SET name = ? WHERE id = ?").run(name, req.user!.id);
+  const name = displayName(req.body.name);
+  if (name) {
+    const same = name.toLowerCase() === req.user!.name.toLowerCase();
+    db.prepare("UPDATE users SET name = ?, name_since = CASE WHEN ? THEN name_since ELSE ? END WHERE id = ?").run(name, same ? 1 : 0, Date.now(), req.user!.id);
+  }
   res.json({ user: { ...req.user, name: name || req.user!.name } });
 });
 
@@ -482,16 +510,8 @@ authApi.post("/name-login", async (req, res) => {
 });
 
 /**
- * Whether `owner` owns an item shared with `b`: the owner chose who to share with, so they may know (and look up by
- * email) a hidden account. Mere co-members don't learn each other's addresses (same rule as GET /items/:id/grants).
- */
-function sharedBy(owner: string, b: string): boolean {
-  return !!db.prepare("SELECT 1 FROM items i JOIN grants g ON g.item_id = i.id WHERE i.owner_id = ? AND g.user_id = ? LIMIT 1").get(owner, b);
-}
-
-/**
- * Public key lookup for sharing. With an "@": exact email, found only if the owner allows it (or we already shared
- * something with them). Otherwise: name search (exact or prefix) among accounts findable by name (or co-members). Misses all look alike, and an
+ * Public key lookup for sharing. With an "@": exact email, found only if they allow it (or we already found
+ * them that way). Otherwise: name search (exact or prefix) among accounts findable by name (or co-members). Misses all look alike, and an
  * email is only returned to people allowed to know it.
  */
 authApi.get("/lookup", (req, res) => {
@@ -503,13 +523,14 @@ authApi.get("/lookup", (req, res) => {
     name: r.name,
     publicKey: r.public_key,
     color: r.color,
-    ...(r.id === me || r.findable_email || sharedBy(me, r.id) ? { email: r.email } : {}),
+    ...(knowsEmail(me, r) ? { email: r.email } : {}),
   });
   if (q.includes("@")) {
     const row = findUserByEmail(q);
     // An unverified account may use someone else's address; a suspended one can't receive anything.
     const usable = row && (row.id === me || (flags(row.id).email_verified && !flags(row.id).suspended));
-    if (!row || !usable || (row.id !== me && !row.findable_email && !sharedBy(me, row.id))) throw new HttpError(404, "Aucun compte trouvé");
+    if (!row || !usable || !knowsEmail(me, row)) throw new HttpError(404, "Aucun compte trouvé");
+    if (row.id !== me) db.prepare("INSERT OR IGNORE INTO known_emails (user_id, contact_id) VALUES (?, ?)").run(me, row.id);
     res.json({ users: [out(row)] });
     return;
   }

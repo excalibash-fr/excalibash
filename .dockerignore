@@ -9,3 +9,7 @@ data-dev
 .claude
 .env
 docs
+**/.env
+**/.env.*
+**/*.key
+**/*.pem

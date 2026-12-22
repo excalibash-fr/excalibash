@@ -93,7 +93,7 @@ async function register(email: string, name: string, password: string, invite?: 
   if (r.status !== 200) throw new Error(`register ${email}: ${JSON.stringify(r.body)}`);
   let user = r.body.user;
   if (r.body.needsVerification) {
-    const v = await api("POST", "/auth/verify", { email, code: mailCode(email) });
+    const v = await api("POST", "/auth/verify", { email, code: mailCode(email), authKey });
     if (v.status !== 200) throw new Error(`verify ${email}: ${JSON.stringify(v.body)}`);
     user = v.body.user;
   }
@@ -241,19 +241,19 @@ const bob = await register("bob@test.local", "Bob", "bob-password-12");
     pow: await pow(), website: "", id: c.randomId(), email: dave, name: "Dave", salt: b64, authKey: b64,
     publicKey: b64, encPrivateKey: b64, recoveryEncPrivateKey: b64, recoveryAuth: b64,
   });
-  ok(dup.status === 409 && /renvoyer/i.test(dup.body.error), "email non vérifié déjà inscrit : 409 avec invitation à renvoyer le code");
+  ok(dup.status === 200 && dup.body.needsVerification && !jar.current, "email jamais vérifié : une nouvelle inscription remplace l'ancienne");
   const early = await api("POST", "/auth/login", { email: dave, authKey: b64 });
   ok(early.status === 403 && early.body.code === "EMAIL_NOT_VERIFIED", "connexion avant vérification : EMAIL_NOT_VERIFIED");
   const code = mailCode(dave);
   ok(/^\d{6}$/.test(code), "un code à 6 chiffres est envoyé par email");
-  const wrong = await api("POST", "/auth/verify", { email: dave, code: code === "000000" ? "111111" : "000000" });
+  const wrong = await api("POST", "/auth/verify", { email: dave, authKey: b64, code: code === "000000" ? "111111" : "000000" });
   ok(wrong.status === 400 && !jar.current, "mauvais code refusé");
   const resend = await api("POST", "/auth/resend", { email: dave });
   const ghost = await api("POST", "/auth/resend", { email: "personne@test.local" });
   ok(resend.status === 200 && ghost.status === 200 && JSON.stringify(resend.body) === JSON.stringify(ghost.body), "renvoi du code : même réponse si le compte existe ou non");
-  const oldCode = await api("POST", "/auth/verify", { email: dave, code });
+  const oldCode = await api("POST", "/auth/verify", { email: dave, authKey: b64, code });
   ok(oldCode.status === 400 || mailCode(dave) === code, "un code remplacé n'est plus accepté");
-  const good = await api("POST", "/auth/verify", { email: dave, code: mailCode(dave) });
+  const good = await api("POST", "/auth/verify", { email: dave, authKey: b64, code: mailCode(dave) });
   ok(good.status === 200 && good.body.user?.email === dave && !!jar.current, "bon code accepté : session ouverte");
   const after = await api("POST", "/auth/login", { email: dave, authKey: b64 });
   ok(after.status === 200, "connexion possible après vérification");
@@ -1063,9 +1063,10 @@ if (process.env.UPDATE_V1_BIN && process.env.UPDATE_SIGN && process.env.UPDATE_K
   await cool();
 
   // A manifest signed with another key is refused; the agent stays up on v1. The same request replayed is ignored.
-  const rogue = join(home, "rogue.key");
-  execFileSync(process.env.UPDATE_SIGN!, ["keygen", "--out", rogue], { stdio: "pipe" });
-  sign(rogue, "2.0.0");
+  sign(process.env.UPDATE_KEY!, "2.0.0");
+  const { generateKeyPairSync, sign: edSign } = await import("node:crypto");
+  const manifest = readFileSync(join(process.env.UPDATE_DIST!, "agent-manifest.json"));
+  writeFileSync(join(process.env.UPDATE_DIST!, "agent-manifest.json.sig"), edSign(null, manifest, generateKeyPairSync("ed25519").privateKey).toString("base64") + "\n");
   const refused = await trigger(alice, um.auth, 15_000);
   const last = refused.frames.at(-1);
   ok(last?.phase === "error" && /signature/.test(last.msg) && refused.frames.every((f: any, i: number) => f.n === i + 1), `manifeste signé par une autre clé refusé : « ${last?.msg} »`);
@@ -1218,15 +1219,23 @@ if (process.env.UPDATE_V1_BIN && process.env.UPDATE_SIGN && process.env.UPDATE_K
   ok((await m1.call("lister_machines")).text.includes("laptop-alice"), "MCP : lister_machines");
   m1.stop();
 
-  const m2 = startMcp(["--autoriser-saisie"]);
+  const m2 = startMcp(["--autoriser-saisie", "--tableaux", B]);
   await m2.rpc("initialize", { protocolVersion: "2025-06-18" });
   ok((await m2.rpc("tools/list")).result.tools.some((t: any) => t.name === "ecrire_terminal"), "MCP : --autoriser-saisie enregistre ecrire_terminal");
   const w = await m2.call("ecrire_terminal", { tableau: B, terminal: tid2, texte: "echo MCPSECRET_$((7*6))", attendre_ms: 2500 });
+  ok((await m2.call("ecrire_terminal", { tableau: B, terminal: tid2.slice(0, 12), texte: "echo NON" })).isError, "MCP : pour taper, il faut l'identifiant complet du terminal");
+  const mark = w.text.match(/\[début ([\w-]{12})\]/)?.[1];
+  ok(mark && w.text.trimEnd().endsWith(`[fin ${mark}]`), "MCP : la sortie est encadrée par une marque que son auteur ne peut pas deviner");
   ok(!w.isError && w.text.includes("MCPSECRET_42"), "MCP : ecrire_terminal tape dans le terminal et renvoie la sortie");
   const auditFile = join(dir, "mcp-audit.log");
   const auditText = existsSync(auditFile) ? rf(auditFile, "utf8") : "";
   ok(auditText.includes(tid2) && !auditText.includes("MCPSECRET") && !m2.stderr().includes("MCPSECRET") && (statSync(auditFile).mode & 0o777) === 0o600, "MCP : journal d'audit en 0600, sans le texte tapé");
   m2.stop();
+
+  for (const bad of [["--autoriser-saisie"], ["--autoriser-saisie=false", "--tableaux", B]]) {
+    ok((await run(["serve", "--config", cfgFile, ...bad])).code !== 0, `MCP : « ${bad[0]} » ${bad.length > 1 ? "avec une valeur" : "sans --tableaux"} = refus de démarrer`);
+  }
+  ok((await run(["statut", "--config", cfgFile], { NODE_TLS_REJECT_UNAUTHORIZED: "0" })).code !== 0, "MCP : refuse de tourner sans vérification TLS");
 
   const m3 = startMcp(["--tableaux", "inconnu-1,inconnu-2"]);
   await m3.rpc("initialize", { protocolVersion: "2025-06-18" });
@@ -1234,7 +1243,7 @@ if (process.env.UPDATE_V1_BIN && process.env.UPDATE_SIGN && process.env.UPDATE_K
   ok(restricted.isError && !(await m3.call("lister_tableaux")).text.includes(B), "MCP : --tableaux refuse un autre tableau");
   m3.stop();
 
-  const m4 = startMcp(["--autoriser-edition"]);
+  const m4 = startMcp(["--autoriser-edition", "--tableaux", "tous"]);
   await m4.rpc("initialize", { protocolVersion: "2025-06-18" });
   const note = await m4.call("ajouter_note", { tableau: B, texte: "NOTE_MCP_TEST" });
   m4.stop();
@@ -1285,7 +1294,7 @@ if (process.env.UPDATE_V1_BIN && process.env.UPDATE_SIGN && process.env.UPDATE_K
   {
     const mailOf = (r: any, id: string) => r.body.grants.find((g: any) => g.userId === id)?.email;
     const asOwner = await as(alice, () => api("GET", `/items/${F2}/grants`));
-    ok(mailOf(asOwner, bob.user.id) === "bob@test.local" && mailOf(asOwner, carol.user.id) === "carol@test.local", "partage : le propriétaire voit l'email des membres");
+    ok(mailOf(asOwner, bob.user.id) === "bob@test.local" && mailOf(asOwner, carol.user.id) == null, "partage : le propriétaire voit l'email d'un membre qu'il a cherché par email, pas celui d'un autre");
     const asViewer = await as(carol, () => api("GET", `/items/${F2}/grants`));
     ok(asViewer.status === 200 && mailOf(asViewer, bob.user.id) == null && mailOf(asViewer, carol.user.id) === "carol@test.local", "partage : un lecteur ne voit que son propre email");
     ok(!JSON.stringify(asViewer.body).includes("bob@test.local") && !JSON.stringify(asViewer.body).includes("alice@test.local"), "partage : aucun autre email dans la réponse du lecteur");
@@ -1294,7 +1303,7 @@ if (process.env.UPDATE_V1_BIN && process.env.UPDATE_SIGN && process.env.UPDATE_K
     const byMail = await as(carol, () => api("GET", "/auth/lookup?q=bob@test.local"));
     const none = await as(carol, () => api("GET", "/auth/lookup?q=personne@test.local"));
     ok(byMail.status === 404 && JSON.stringify(byMail.body) === JSON.stringify(none.body), "lookup : un co-membre ne peut pas confirmer l'email caché de Bob");
-    ok((await as(alice, () => api("GET", "/auth/lookup?q=carol"))).body.users?.[0]?.email === "carol@test.local", "lookup : le propriétaire garde l'email de ses invités");
+    ok((await as(alice, () => api("GET", "/auth/lookup?q=bob"))).body.users?.[0]?.email === "bob@test.local", "lookup : le propriétaire garde l'email d'un invité qu'il connaissait");
   }
   const board = (n: Map<string, lib.Node>) => ({ id: P, key: n.get(P)!.key!, epoch: n.get(P)!.epoch, name: n.get(P)!.name });
 
@@ -2235,10 +2244,12 @@ if (process.env.UPDATE_V1_BIN && process.env.UPDATE_SIGN && process.env.UPDATE_K
     ok(wrong.status === 401 && /^Nom ou mot de passe incorrect/.test(wrong.body.error), "connexion par nom : mauvais mot de passe refusé");
     ok((await loginStep1("Personne-ici", "nolan-password-1")).status === 401, "connexion par nom : nom inconnu refusé comme un mauvais mot de passe");
     const twin = await register("nolan2@test.local", "NOLAN", "nolan-password-2", await invite());
-    ok((await loginStep1("Nolan", "nolan-password-1")).status === 401, "connexion par nom : un nom porté par deux comptes ne connecte personne");
+    const older = await loginStep1("Nolan", "nolan-password-1");
+    ok(older.status === 200 && older.body.user?.id === nolan.user.id, "connexion par nom : prendre le nom de quelqu'un ne le bloque pas, le nom reste au premier");
+    ok((await loginStep1("Nolan", "nolan-password-2")).status === 401, "connexion par nom : le second porteur du nom passe par son email");
     ok((await loginStep1("nolan@test.local", "nolan-password-1")).status === 200, "connexion par nom : l'email reste accepté");
     await as(alice, () => api("DELETE", `/admin/users/${twin.user.id}`));
-    ok((await loginStep1("Nolan", "nolan-password-1")).status === 200, "connexion par nom : de nouveau possible une fois le nom unique");
+    ok((await loginStep1("Nolan", "nolan-password-1")).status === 200, "connexion par nom : toujours possible une fois l'autre compte supprimé");
   }
   await as(alice, () => api("PATCH", `/admin/users/${maxine.user.id}`, { isAdmin: true }));
   let maxPw = "maxine-password-1";

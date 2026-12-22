@@ -198,6 +198,12 @@ export function makeCertificate(key: KeyObject, sans: string[], now = new Date()
 type Upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
 export type Listener = { close(): void };
 
+// Someone who connects and says nothing, or never ends what they say, must not hold a connection for good.
+const TIMEOUTS = { headersTimeout: 30_000, requestTimeout: 300_000, connectionsCheckingInterval: 10_000 };
+const FIRST_BYTE_MS = 10_000;
+const HANDSHAKE_MS = 15_000;
+const MAX_CONNECTIONS = 10_000;
+
 /**
  * Serves `app` on `port`. With TLS, the same port speaks HTTPS and plain HTTP (sniffed on the
  * first byte): plain HTTP is redirected, except the /agent websocket of agents paired over http://.
@@ -205,14 +211,15 @@ export type Listener = { close(): void };
 export function serve(app: RequestListener, port: number, label: string, rawUpgrade?: Upgrade): Listener {
   const upgrade = rawUpgrade && guarded(rawUpgrade);
   if (!tls) {
-    const server = createHttpServer(app);
+    const server = createHttpServer(TIMEOUTS, app);
+    server.maxConnections = MAX_CONNECTIONS;
     if (upgrade) server.on("upgrade", upgrade);
     server.listen(port, config.host, () => console.log(`${label} sur http://${config.host}:${port}`));
     return server;
   }
 
-  const secure = createHttpsServer({ cert: tls.cert, key: tls.key }, app);
-  const plain = createHttpServer((req, res) => redirect(req, res, port));
+  const secure = createHttpsServer({ cert: tls.cert, key: tls.key, handshakeTimeout: HANDSHAKE_MS, ...TIMEOUTS }, app);
+  const plain = createHttpServer(TIMEOUTS, (req, res) => redirect(req, res, port));
   if (upgrade) secure.on("upgrade", upgrade);
   plain.on(
     "upgrade",
@@ -223,9 +230,14 @@ export function serve(app: RequestListener, port: number, label: string, rawUpgr
     }),
   );
 
+  // These two never listen themselves (connections are handed to them), and Node only starts enforcing the
+  // timeouts above on this event.
+  secure.emit("listening");
+  plain.emit("listening");
+
   const front = createNetServer((socket: Socket) => {
     socket.on("error", () => socket.destroy());
-    socket.setTimeout(30_000, () => socket.destroy());
+    socket.setTimeout(FIRST_BYTE_MS, () => socket.destroy());
     socket.once("data", (first: Buffer) => {
       socket.setTimeout(0);
       socket.pause();
@@ -235,6 +247,7 @@ export function serve(app: RequestListener, port: number, label: string, rawUpgr
       process.nextTick(() => socket.resume());
     });
   });
+  front.maxConnections = MAX_CONNECTIONS;
   front.listen(port, config.host, () => console.log(`${label} sur https://${config.host}:${port} (HTTP redirigé)`));
   return {
     close() {
