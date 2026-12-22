@@ -44,7 +44,7 @@ export class BoardConnection {
   private bufs = new Map<string, Buf>();
   private seqs = new Map<string, { gen: string; seq: number }>();
   private subscribed = new Set<string>();
-  private replayWaiters = new Map<string, () => void>();
+  private replayWaiters = new Map<string, { done: () => void; fail: (why: string) => void; promise: Promise<void> }>();
   private genWaiters = new Map<string, (() => void)[]>();
   private outbox: Promise<unknown> = Promise.resolve();
   private errors: string[] = [];
@@ -119,7 +119,7 @@ export class BoardConnection {
     this.closedReason = reason;
     this.disposed = true;
     this.readyReject(new Error(`Tableau indisponible : ${reason}.`));
-    for (const w of this.replayWaiters.values()) w();
+    for (const w of [...this.replayWaiters.values()]) w.done();
     this.onClosed(reason);
   }
 
@@ -143,7 +143,7 @@ export class BoardConnection {
         this.seqs.clear();
         const again = [...this.subscribed];
         this.subscribed.clear();
-        for (const id of again) this.requestReplay(id);
+        for (const id of again) if (this.terminals.has(id)) this.requestReplay(id).catch(() => {}); // the next read asks again
         this.everInit = true;
         this.readyResolve();
         break;
@@ -161,6 +161,11 @@ export class BoardConnection {
         break;
       case "term.gone":
         this.terminals.delete(msg.id);
+        this.subscribed.delete(msg.id);
+        this.bufs.delete(msg.id);
+        this.seqs.delete(msg.id);
+        this.termKeys.delete(msg.id);
+        this.replayWaiters.get(msg.id)?.fail("Terminal fermé.");
         break;
       case "term.replay": {
         if (!this.replayWaiters.has(msg.id)) return;
@@ -172,8 +177,7 @@ export class BoardConnection {
           if (d) this.append(buf, d);
         }
         this.subscribed.add(msg.id);
-        this.replayWaiters.get(msg.id)?.();
-        this.replayWaiters.delete(msg.id);
+        this.replayWaiters.get(msg.id)?.done();
         break;
       }
       case "term.data": {
@@ -219,7 +223,7 @@ export class BoardConnection {
     if (!this.send({ t: "scene", epoch: this.epoch, elements: [entry] })) throw new Error("Pas connecté au serveur.");
     await new Promise((r) => setTimeout(r, 400));
     if (this.closedReason) throw new Error(`Tableau indisponible : ${this.closedReason}.`);
-    if (this.errors.length) throw new Error(`Refusé par le serveur : ${this.errors[0]}`);
+    if (this.errors.length) throw new Error("Refusé par le serveur.");
     this.elements.set(el.id, el);
   }
 
@@ -256,16 +260,18 @@ export class BoardConnection {
   }
 
   private requestReplay(id: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      this.replayWaiters.set(id, resolve);
-      if (!this.send({ t: "term.sub", id })) {
-        this.replayWaiters.delete(id);
-        return reject(new Error("Pas connecté au serveur."));
-      }
-      setTimeout(() => {
-        if (this.replayWaiters.delete(id)) reject(new Error("Le serveur n'a pas renvoyé l'historique du terminal."));
-      }, 8000).unref();
+    const pending = this.replayWaiters.get(id);
+    if (pending) return pending.promise; // two reads at once share one answer
+    let done!: () => void, fail!: (why: string) => void;
+    const promise = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => fail("Le serveur n'a pas renvoyé l'historique du terminal."), 8000);
+      const end = () => (clearTimeout(timer), this.replayWaiters.delete(id));
+      done = () => (end(), resolve());
+      fail = (why) => (end(), reject(new Error(why)));
     });
+    this.replayWaiters.set(id, { done, fail, promise });
+    if (!this.send({ t: "term.sub", id })) fail("Pas connecté au serveur.");
+    return promise;
   }
 
   /** Subscribes once (replay, then live output) and returns the terminal's buffer. */

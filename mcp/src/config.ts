@@ -1,8 +1,9 @@
 // Local configuration of the MCP client: where the session cookie and the account private key
 // live on disk. Same trust model as the agent's agent.json (see docs/MCP.md).
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 export type McpConfig = {
   url: string;
@@ -59,10 +60,10 @@ export function loadConfig(path: string, opts: { skipPermissions?: boolean } = {
 export function saveConfig(path: string, cfg: McpConfig) {
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (posix) chmodSync(dir, 0o700);
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
-  if (posix) chmodSync(tmp, 0o600);
+  // Ours only: with --config the folder may be shared with others.
+  if (posix && basename(dir) === "excalibash") chmodSync(dir, 0o700);
+  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600, flag: "wx" });
   renameSync(tmp, path);
 }
 
@@ -80,14 +81,13 @@ export function audit(configPath: string, line: string) {
   process.stderr.write(`[audit] ${text}\n`);
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    const fresh = !existsSync(file);
     const fd = openSync(file, "a", 0o600);
     try {
+      if (posix) fchmodSync(fd, 0o600);
       appendFileSync(fd, text + "\n");
     } finally {
       closeSync(fd);
     }
-    if (fresh && posix) chmodSync(file, 0o600);
   } catch (e) {
     process.stderr.write(`[audit] écriture impossible : ${(e as Error).message}\n`);
     throw new Error("Journal d'audit inaccessible : action refusée.");

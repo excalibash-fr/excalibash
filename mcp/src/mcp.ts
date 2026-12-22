@@ -2,6 +2,8 @@
 import { createInterface } from "node:readline";
 
 export const VERSION = "1.0.0";
+/** No call lasts longer: a lost one would keep the process, and the key it holds, alive. */
+const TOOL_TIMEOUT = 45_000;
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 export type JsonSchema = {
@@ -11,7 +13,7 @@ export type JsonSchema = {
   additionalProperties: false;
 };
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
-export type Tool = { name: string; description: string; inputSchema: JsonSchema; run: (args: Record<string, any>) => Promise<string> };
+export type Tool = { name: string; description: string; inputSchema: JsonSchema; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean }; run: (args: Record<string, any>) => Promise<string> };
 
 export class RpcError extends Error {
   code: number;
@@ -88,14 +90,18 @@ export function serveStdio(tools: Tool[], info: { name: string; version: string 
       case "ping":
         return {};
       case "tools/list":
-        return { tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) };
+        return { tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations })) };
       case "tools/call": {
         const tool = typeof params?.name === "string" ? byName.get(params.name) : undefined;
         if (!tool) throw new RpcError(-32602, `Outil inconnu : ${params?.name}`);
         const v = validate(tool.inputSchema, params.arguments);
         if ("error" in v) return textResult(`${v.error}\nSchéma attendu : ${JSON.stringify(tool.inputSchema.properties)}`, true);
         try {
-          return textResult(await tool.run(v.args));
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const late = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Pas de réponse à temps.")), TOOL_TIMEOUT);
+          });
+          return textResult(await Promise.race([tool.run(v.args), late]).finally(() => clearTimeout(timer)));
         } catch (e) {
           return textResult((e as Error)?.message || "Erreur inconnue", true);
         }

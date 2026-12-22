@@ -1,7 +1,7 @@
 // Excalibash MCP client: logs in like the browser, then serves MCP tools over stdio.
 // All decryption happens here, on the user's machine.
 import { createInterface } from "node:readline";
-import { auditPath, deleteConfig, loadConfig, resolveConfigPath, saveConfig } from "./config.ts";
+import { auditPath, deleteConfig, loadConfig, resolveConfigPath, saveConfig, type McpConfig } from "./config.ts";
 import { api, ApiError, keysOf, login, normalizeUrl, useServer } from "./client.ts";
 import { serveStdio, VERSION } from "./mcp.ts";
 import { buildTools } from "./tools.ts";
@@ -21,8 +21,13 @@ Commandes :
 Options de serve :
   --autoriser-saisie     Active l'outil ecrire_terminal (taper dans un terminal)
   --autoriser-edition    Active l'outil ajouter_note (ajouter un texte sur un tableau)
-  --tableaux <id,id>     Limite tous les outils à ces tableaux
+  --tableaux <id,id>     Limite tous les outils à ces tableaux. Obligatoire avec une option --autoriser-… :
+                         un texte piégé sur un tableau partagé pourrait sinon faire agir sur les autres
+                         (« --tableaux tous » pour l'accepter)
   --config <chemin>      Fichier de configuration (défaut : ~/.config/excalibash/mcp.json)
+
+Option de login :
+  --http-en-clair        Accepte une adresse http:// sur une autre machine (session et données de connexion lisibles sur le réseau)
 `;
 
 const log = (s: string) => process.stderr.write(s + "\n");
@@ -41,7 +46,8 @@ function parseArgs(argv: string[]) {
       const v = inline ?? argv[++i];
       if (v === undefined || v.startsWith("--")) throw new Error(`L'option --${name} attend une valeur.`);
       flags.set(name, v);
-    } else if (name === "autoriser-saisie" || name === "autoriser-edition" || name === "help" || name === "version") {
+    } else if (name === "autoriser-saisie" || name === "autoriser-edition" || name === "http-en-clair" || name === "help" || name === "version") {
+      if (inline !== undefined) throw new Error(`L'option --${name} ne prend pas de valeur : retire-la pour ne pas l'activer.`);
       flags.set(name, true);
     } else throw new Error(`Option inconnue : --${name}\n\n${HELP}`);
   }
@@ -88,14 +94,31 @@ async function ask(question: string, secret = false): Promise<string> {
   });
 }
 
-async function cmdLogin(configPath: string) {
+/** http:// to another machine: everything but the encrypted content can be read on the way. */
+function clearHttp(url: string): boolean {
+  const u = new URL(url);
+  return u.protocol === "http:" && !/^(localhost|127(\.\d+){3}|\[::1\])$/.test(u.hostname);
+}
+
+async function cmdLogin(configPath: string, allowHttp: boolean) {
   const url = normalizeUrl(process.env.EXCALIBASH_URL || (await ask("Adresse d'Excalibash (ex. https://excalibash.exemple.fr) : ")));
-  const email = (process.env.EXCALIBASH_EMAIL || (await ask("Email : "))).trim();
+  if (clearHttp(url) && !allowHttp) throw new Error("Adresse en http:// : la session serait lisible sur le réseau. Utilise https://, ou ajoute --http-en-clair en connaissance de cause.");
+  const email = (process.env.EXCALIBASH_EMAIL || (await ask("Email ou nom : "))).trim();
   const password = process.env.EXCALIBASH_PASSWORD || (await ask("Mot de passe : ", true));
   if (!email || !password) throw new Error("Email et mot de passe obligatoires.");
-  if (url.startsWith("http://") && !/^http:\/\/(localhost|127\.|\[::1\])/.test(url)) log("Attention : connexion en HTTP clair (hors machine locale).");
+  let old: McpConfig | null = null;
+  try {
+    old = loadConfig(configPath, { skipPermissions: true });
+  } catch {
+    /* first login */
+  }
   const cfg = await login(url, email, password, async () => process.env.EXCALIBASH_TOTP || (await ask("Code à deux facteurs : ")));
   saveConfig(configPath, cfg);
+  if (old) {
+    // The session this one replaces would stay open for weeks.
+    useServer(old.url, old.cookie);
+    await api.post("/auth/logout").catch(() => log("L'ancienne session n'a pas pu être fermée : ferme-la depuis le navigateur."));
+  }
   log(`Connecté en tant que ${cfg.email} sur ${cfg.url}.\nConfiguration enregistrée dans ${configPath} (clé privée incluse : protège ce fichier).`);
 }
 
@@ -106,7 +129,10 @@ async function cmdLogout(configPath: string) {
     await api.post("/auth/logout");
     log("Session fermée sur le serveur.");
   } catch (e) {
-    log(`Session non fermée sur le serveur (${(e as Error).message}) : révoque-la depuis le navigateur si besoin.`);
+    if (!(e instanceof ApiError && e.status === 401)) {
+      throw new Error(`session non fermée (${(e as Error).message}). Rien n'est supprimé : réessaie, ou supprime ${configPath} et ferme la session depuis le navigateur.`);
+    }
+    log("Session déjà fermée.");
   }
   deleteConfig(configPath);
   log(`Configuration supprimée (${configPath}).`);
@@ -130,10 +156,15 @@ async function cmdStatus(configPath: string) {
 async function cmdServe(configPath: string, flags: Map<string, string | true>) {
   // Safety net: nothing but protocol may reach stdout.
   console.log = console.info = console.debug = (...a: unknown[]) => log(a.join(" "));
+  const only = flags.get("tableaux") as string | undefined;
+  if (only === undefined && (flags.has("autoriser-saisie") || flags.has("autoriser-edition"))) {
+    throw new Error("Avec --autoriser-saisie ou --autoriser-edition, indique les tableaux concernés : --tableaux <id,id> (ou --tableaux tous).");
+  }
   const cfg = loadConfig(configPath);
+  if (clearHttp(cfg.url)) log("Attention : connexion en http://, la session est lisible sur le réseau.");
   const keys = await keysOf(cfg);
   useServer(cfg.url, cfg.cookie);
-  const boards = typeof flags.get("tableaux") === "string" ? new Set((flags.get("tableaux") as string).split(",").map((s) => s.trim()).filter(Boolean)) : null;
+  const boards = only !== undefined && only !== "tous" ? new Set(only.split(",").map((s) => s.trim()).filter(Boolean)) : null;
   const allowInput = flags.has("autoriser-saisie");
   const allowEdit = flags.has("autoriser-edition");
   const tools = buildTools(cfg, keys, { allowInput, allowEdit, boards, configPath });
@@ -147,6 +178,9 @@ async function cmdServe(configPath: string, flags: Map<string, string | true>) {
 
 try {
   const { flags, rest } = parseArgs(process.argv.slice(2));
+  if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") {
+    throw new Error("NODE_TLS_REJECT_UNAUTHORIZED=0 désactive la vérification du certificat : retire cette variable (certificat auto-signé : NODE_EXTRA_CA_CERTS).");
+  }
   if (flags.has("help")) {
     log(HELP);
   } else if (flags.has("version")) {
@@ -155,7 +189,7 @@ try {
     const configPath = resolveConfigPath(flags.get("config") as string | undefined);
     switch (rest[0] ?? "serve") {
       case "login":
-        await cmdLogin(configPath);
+        await cmdLogin(configPath, flags.has("http-en-clair"));
         break;
       case "logout":
         await cmdLogout(configPath);
