@@ -523,6 +523,8 @@ function CardMenu(p: {
   const board = p.node.kind === "board";
   const edit = p.node.role !== "viewer";
   const share = isShared(p.node, p.meId);
+  // Its folder doesn't confirm its key: moving it (which links it again) or deleting it stay possible.
+  const repair = p.node.suspect && !share;
   return (
     <>
       <button className="menu-item" onClick={act(p.onOpen)}>
@@ -554,7 +556,7 @@ function CardMenu(p: {
           <Copy size={16} /> Dupliquer
         </button>
       )}
-      {(edit || share) && (
+      {(edit || share || repair) && (
         <button className="menu-item" onClick={(e) => p.onMove({ x: e.clientX, y: e.clientY })}>
           <FolderInput size={16} /> {share ? "Ajouter un lien dans…" : "Déplacer vers…"}
         </button>
@@ -564,7 +566,7 @@ function CardMenu(p: {
           <Download size={16} /> Exporter (.excalidraw, déchiffré)
         </button>
       )}
-      {(edit || p.placed) && (
+      {(edit || p.placed || repair) && (
         <>
           <div className="menu-sep" />
           <button className={`menu-item ${p.placed ? "" : "danger"}`} onClick={act(p.onDelete)}>

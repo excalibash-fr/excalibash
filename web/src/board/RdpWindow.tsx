@@ -3,12 +3,12 @@ import { Keyboard, MonitorUp, X } from "lucide-react";
 import type { UserInteraction } from "@devolutions/iron-remote-desktop";
 import type { BoardSession } from "./collab.ts";
 import type { Machine } from "../vault.ts";
-import { TermSocket, registerRdpSocket, rdpSocketUrl } from "./rdpSocket.ts";
+import { TermSocket, answerUsesNla, registerRdpSocket, rdpSocketUrl } from "./rdpSocket.ts";
 import { toast } from "../components/ui.tsx";
 
 export type RdpTarget = { host: string; port: number };
 
-type Phase = "loading" | "credentials" | "connecting" | "connected" | "ended";
+type Phase = "loading" | "credentials" | "unprotected" | "connecting" | "connected" | "ended";
 
 type Credentials = { username: string; password: string; domain?: string };
 
@@ -98,6 +98,8 @@ export function RdpWindow({ session, machine, target, onClose }: { session: Boar
   const socketRef = useRef<TermSocket | null>(null);
   const askRef = useRef<{ resolve: (c: Credentials) => void; reject: (e: Error) => void } | null>(null);
   const phaseRef = useRef<Phase>("loading");
+  /** The server doesn't use NLA: the user decides before the password leaves. */
+  const consentRef = useRef<((yes: boolean) => void) | null>(null);
   /** Why the agent's side ended, once known: clearer than IronRDP's "WebSocket closed". */
   const closedRef = useRef<string | null>(null);
   const [term, setTerm] = useState<string | null>(null);
@@ -147,7 +149,11 @@ export function RdpWindow({ session, machine, target, onClose }: { session: Boar
         if (cancelled) return stop();
         setTerm(info.id);
         unregister = registerRdpSocket(info.id, (url) => {
-          const s = new TermSocket(url, { subscribe: (t, l) => session.subscribeTerminal(t, l), input: (t, d) => session.terminalInput(t, d) }, info.id, stop);
+          const s = new TermSocket(url, { subscribe: (t, l) => session.subscribeTerminal(t, l), input: (t, d) => session.terminalInput(t, d) }, info.id, stop, (first) => {
+            if (answerUsesNla(first)) return true;
+            setPhase("unprotected");
+            return new Promise<boolean>((resolve) => (consentRef.current = resolve));
+          });
           socketRef.current = s;
           return s;
         });
@@ -195,6 +201,8 @@ export function RdpWindow({ session, machine, target, onClose }: { session: Boar
       window.removeEventListener("pagehide", stop);
       askRef.current?.reject(new Error("fenêtre fermée"));
       askRef.current = null;
+      consentRef.current?.(false);
+      consentRef.current = null;
       try {
         uiRef.current?.shutdown();
       } catch {
@@ -275,7 +283,8 @@ export function RdpWindow({ session, machine, target, onClose }: { session: Boar
             {phase === "credentials" && (
               <form onSubmit={submit} className="vnc-auth">
                 <p>
-                  Compte Windows de {target.host}. Le mot de passe est chiffré de bout en bout jusqu'à l'agent, puis protégé par NLA (CredSSP) jusqu'au serveur.
+                  Compte Windows de {target.host}. Le mot de passe est chiffré de bout en bout jusqu'à l'agent, puis protégé par NLA (CredSSP) jusqu'au serveur. Si le serveur n'utilise pas NLA, on te
+                  demande avant de l'envoyer.
                 </p>
                 <input
                   className="input"
@@ -291,6 +300,27 @@ export function RdpWindow({ session, machine, target, onClose }: { session: Boar
                   Se connecter
                 </button>
               </form>
+            )}
+            {phase === "unprotected" && (
+              <div className="vnc-auth">
+                <p>
+                  <b>{where} n'utilise pas NLA.</b> Ton mot de passe va être envoyé tel quel à la machine qui répond, sans pouvoir vérifier que c'est la bonne : quelqu'un placé
+                  sur le réseau entre {machine.name} et ce serveur pourrait le lire. C'est normal pour xrdp (Linux), pas pour un Windows récent.
+                </p>
+                <button
+                  className="btn btn-danger"
+                  onClick={() => {
+                    setPhase("connecting");
+                    consentRef.current?.(true);
+                    consentRef.current = null;
+                  }}
+                >
+                  Envoyer quand même
+                </button>
+                <button className="btn" onClick={onClose}>
+                  Annuler
+                </button>
+              </div>
             )}
             {phase === "ended" && (
               <>

@@ -143,7 +143,7 @@ export function ShareMachineModal({ machine, onClose, onChanged }: { machine: Ma
               <div className="grow">
                 <div className="title">{s.name}</div>
                 <div className="sub mono" title="Empreinte de sa clé publique">
-                  {s.email} · {s.fingerprint.slice(0, 19)}…
+                  {s.email && `${s.email} · `}{s.fingerprint.slice(0, 19)}…
                 </div>
               </div>
               <button className="btn btn-sm btn-icon" title="Retirer l'accès" style={{ color: "var(--danger)" }} disabled={!!busy} onClick={() => revoke(s)}>

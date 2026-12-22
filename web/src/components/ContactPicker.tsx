@@ -5,11 +5,11 @@ import { AlertTriangle, Fingerprint, ShieldCheck } from "lucide-react";
 import { api } from "../api.ts";
 import { useKeys, useUser } from "../auth.tsx";
 import { fingerprint, fromB64 } from "../crypto.ts";
-import { checkContact } from "../vault.ts";
+import { checkContact, knownNamesake } from "../vault.ts";
 import { Avatar, toast } from "./ui.tsx";
 
 export type Found = { id: string; name: string; email?: string; publicKey: string; color: string };
-export type Candidate = Found & { fingerprint: string; check: "new" | "match" | "changed" };
+export type Candidate = Found & { fingerprint: string; check: "new" | "match" | "changed"; namesake?: boolean };
 
 /** Adds the fingerprint of each entry's public key (members, machine shares…). */
 export function withFingerprints<T extends { publicKey: string }>(list: T[]): Promise<(T & { fingerprint: string })[]> {
@@ -41,7 +41,9 @@ export function useContactSearch() {
 
   const pick = async (u: Found) => {
     try {
-      setCandidate({ ...u, fingerprint: await fingerprint(fromB64(u.publicKey)), check: await checkContact(user, keys, u.id, u.email, u.publicKey) });
+      const check = await checkContact(user, keys, u.id, u.email, u.publicKey);
+      const namesake = check === "new" && (await knownNamesake(user, keys, u.id, u.name));
+      setCandidate({ ...u, fingerprint: await fingerprint(fromB64(u.publicKey)), check, namesake });
       setResults(null);
     } catch (err) {
       toast.error(err);
@@ -133,6 +135,11 @@ export function CandidateVerify({ search, actions }: { search: ContactSearchStat
       ) : candidate.check === "match" ? (
         <p className="ok">
           <ShieldCheck size={14} /> Même clé que lors de vos précédents partages.
+        </p>
+      ) : candidate.namesake ? (
+        <p className="warn">
+          <AlertTriangle size={14} /> Tu as déjà partagé avec quelqu'un de ce nom, mais c'était <b>un autre compte</b>. Homonyme, nouveau compte… ou quelqu'un qui se fait
+          passer pour cette personne : vérifie l'empreinte avec elle avant de continuer.
         </p>
       ) : (
         <p className="sub" style={{ margin: "6px 0 0" }}>

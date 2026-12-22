@@ -124,6 +124,8 @@ type TileData = {
 };
 const PREVIEW_DELAY = 4000;
 const LAST_MACHINE = "eb-last-machine";
+/** Sessions opened from this page, and on which machine: the one thing the server can't lie about. */
+const openedHere = new Map<string, string>();
 
 export default function BoardPage() {
   const { id = "" } = useParams();
@@ -510,6 +512,7 @@ function Editor({ node }: { node: Node }) {
       }
       try {
         const info = await session.createTerminal(machine, 100, 30, target);
+        openedHere.set(info.id, machine.id);
         linkMachine({ id: session.boardId, key: session.key }, machine).catch(() => {});
         writeStorage(LAST_MACHINE, machine.id);
         const near = nodeId ? findEl(x, nodeId) : undefined;
@@ -620,21 +623,22 @@ function Editor({ node }: { node: Node }) {
   /**
    * New shell on a node, on the machine it already uses. A device's icon opens the Telnet / SSH
    * form prefilled with its device (the target comes from the board, so the user checks and
-   * submits it). A machine known only from the icon's memory is confirmed first, named from the
+   * submits it). A machine known only from the icon or from someone else's session is confirmed first, named from the
    * user's own machine list. The picker opens when the node has no machine, or it is offline.
    */
   const newShellOnNode = async (nodeId: string, anchor: MenuAnchor) => {
     const x = excalidrawRef.current;
     const data = x ? nodeDataOf(findEl(x, nodeId)) : undefined;
     if (data?.remote) return setAccess({ nodeId, kind: "remote", device: data.remote });
-    const live = liveMachineId(nodeId);
-    const machineId = live ?? data?.machineId;
+    // Which machine a session runs on is the server's word, unless we opened it ourselves.
+    const mine = data?.shells.map((s) => openedHere.get(s.terminalId)).find((id) => id);
+    const machineId = mine ?? liveMachineId(nodeId) ?? data?.machineId;
     if (machineId) {
       try {
         const m = (await listMachines(keys)).find((x) => x.id === machineId);
         if (m?.online) {
           const ok =
-            !!live ||
+            !!mine ||
             (await confirmDialog({
               title: `Ouvrir un shell sur ${m.name} ?`,
               text:
@@ -1437,7 +1441,7 @@ function Editor({ node }: { node: Node }) {
         )}
         {!editor && (
           <span className="badge">
-            <Eye size={12} /> Lecture seule
+            <Eye size={12} /> {node.suspect ? "Lecture seule : clé non confirmée par le dossier" : "Lecture seule"}
           </span>
         )}
         <div className="spacer" />

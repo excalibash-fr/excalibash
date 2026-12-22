@@ -115,7 +115,7 @@ async function register(name: string, extra: object): Promise<U> {
   if (r.body.needsVerification) {
     const line = () => serverLog.split("\n").filter((l) => l.startsWith(`[mail] to=${email} `)).at(-1);
     await until(line);
-    user = (await api("POST", "/auth/verify", { email, code: line()!.match(/code=(\d{6})/)![1] })).body.user;
+    user = (await api("POST", "/auth/verify", { email, authKey, code: line()!.match(/code=(\d{6})/)![1] })).body.user;
   }
   return { user, keys: { priv: await c.importPrivateKey(kp.pkcs8), pub: kp.pub }, cookie };
 }
@@ -132,7 +132,7 @@ const create = async (u: U, kind: "folder" | "board", parent: string | null, nam
 };
 const share = async (u: U, id: string, to: U) => {
   const x = await ctx(u);
-  await as(u, () => lib.shareItem(x, id, { id: to.user.id, email: to.user.email, publicKey: c.toB64(to.keys.pub) }, "editor"));
+  await as(u, () => lib.shareItem(x, id, { id: to.user.id, name: to.user.name, email: to.user.email, publicKey: c.toB64(to.keys.pub) }, "editor"));
 };
 const revoke = async (u: U, id: string, who: U) => {
   const x = await ctx(u);
@@ -378,6 +378,26 @@ for (const u of [bob, carol, dave]) await share(alice, S, u);
   await as(alice, () => lib.duplicateBoard({ user: alice.user, keys: alice.keys, nodes }, L)).catch(() => {});
   const copy = sent.find((s) => s.method === "POST" && s.path === "/api/items")?.body;
   ok(copy && copy.parentId === null && !copy.keyWrap, "dupliquer un tableau rangé par le serveur dans un faux dossier : la copie va à la racine");
+
+  // The key the server grants for a board of ours, once it has spoiled its folder's.
+  ok(nodes.get(L)?.suspect && nodes.get(L)?.role === "viewer", "clé contredite par le dossier : tableau en lecture seule");
+  sent.length = 0;
+  const spoiled = { user: alice.user, keys: alice.keys, nodes };
+  const refused = await as(alice, () => Promise.all([lib.renameItem(spoiled, L, "x"), lib.createItem(spoiled, "board", L, "x")].map((p) => p.then(() => false, () => true))));
+  ok(refused.every(Boolean) && !sent.some((s) => s.method !== "GET"), "clé contredite par le dossier : rien n'est chiffré avec");
+
+  // The person removed is also listed, under the same key, as another account.
+  await share(alice, L, bob);
+  tamper = (path, body) => {
+    if (path.endsWith("/rotation")) body.grants.push({ ...body.grants.find((g: any) => g.userId === bob.user.id), userId: c.randomId() });
+    return body;
+  };
+  sent.length = 0;
+  const twin = await revoke(alice, L, bob).then(() => "", (e) => String(e));
+  tamper = null;
+  ok(/accès direct/.test(twin) && !sent.some((s) => s.path.endsWith("/revoke")), "rotation : la personne retirée ne revient pas sous un autre compte");
+  ok(await as(alice, () => vault.knownNamesake(alice.user, alice.keys, c.randomId(), " " + bob.user.name.toUpperCase())), "même nom qu'une personne connue, autre compte : signalé");
+  await revoke(alice, L, bob);
 
   // Same lie in the snapshot of a rotation.
   await share(alice, L, bob);

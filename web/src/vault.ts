@@ -30,7 +30,7 @@ import {
 import { readJson, removeStorage, writeStorage } from "./storage.ts";
 
 /** Pinned public keys of the people we shared with, by account id and by email. */
-type VaultData = { contacts: Record<string, string>; emails?: Record<string, string>; placements?: Record<string, string | null> };
+type VaultData = { contacts: Record<string, string>; emails?: Record<string, string>; names?: Record<string, string>; placements?: Record<string, string | null> };
 
 let cache: { userId: string; data: VaultData } | null = null;
 
@@ -54,7 +54,7 @@ export type KeyCheck = "new" | "match" | "changed";
  * Compares a contact's public key with the one pinned the first time we shared with them.
  * Pinning by email too catches an account deleted and re-created under the same address.
  */
-export async function checkContact(user: User, keys: KeyPair, contactId: string, email: string | undefined, publicKey: string): Promise<KeyCheck> {
+export async function checkContact(user: User, keys: KeyPair, contactId: string, email: string | null | undefined, publicKey: string): Promise<KeyCheck> {
   const data = await load(user, keys);
   const byId = data.contacts[contactId];
   // The email is optional (a person found by name may not show it): then only the account id is checked.
@@ -63,11 +63,24 @@ export async function checkContact(user: User, keys: KeyPair, contactId: string,
   return byId || byEmail ? "match" : "new";
 }
 
-export async function pinContact(user: User, keys: KeyPair, contactId: string, email: string | undefined, publicKey: string) {
+const plainName = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+
+/** Someone we already shared with has this name, under another account: a namesake, or someone posing as them. */
+export async function knownNamesake(user: User, keys: KeyPair, contactId: string, name: string): Promise<boolean> {
+  const names = (await load(user, keys)).names ?? {};
+  return Object.entries(names).some(([id, n]) => id !== contactId && plainName(n) === plainName(name));
+}
+
+export async function pinContact(user: User, keys: KeyPair, contactId: string, email: string | null | undefined, publicKey: string, name?: string) {
   const data = await load(user, keys);
   const e = email?.toLowerCase();
-  if (data.contacts[contactId] === publicKey && (!e || data.emails?.[e] === publicKey)) return;
-  await save(user, keys, { ...data, contacts: { ...data.contacts, [contactId]: publicKey }, emails: e ? { ...data.emails, [e]: publicKey } : data.emails });
+  if (data.contacts[contactId] === publicKey && (!e || data.emails?.[e] === publicKey) && (!name || data.names?.[contactId] === name)) return;
+  await save(user, keys, {
+    ...data,
+    contacts: { ...data.contacts, [contactId]: publicKey },
+    emails: e ? { ...data.emails, [e]: publicKey } : data.emails,
+    names: name ? { ...data.names, [contactId]: name.slice(0, 100) } : data.names,
+  });
 }
 
 // ---- Machines ----------------------------------------------------------------------
@@ -196,7 +209,7 @@ export async function approvePairing(keys: KeyPair, code: string, agentPubB64: s
 
 // ---- Sharing machines ---------------------------------------------------------------
 
-export type MachineShare = { userId: string; name: string; email: string; color: string; publicKey: string };
+export type MachineShare = { userId: string; name: string; email?: string | null; color: string; publicKey: string };
 
 export async function machineShares(id: string) {
   return api.get<{ shares: MachineShare[]; boards: string[] }>(`/machines/${id}/shares`);
@@ -208,14 +221,14 @@ export async function machineShares(id: string) {
  * pinned at earlier shares, as for boards.
  */
 /** `existing`: already shared with them (rename), so their key must already be pinned. */
-export async function shareMachine(user: User, keys: KeyPair, m: Machine, target: { id: string; email?: string; publicKey: string }, verifiedChange = false, existing = false) {
+export async function shareMachine(user: User, keys: KeyPair, m: Machine, target: { id: string; name?: string; email?: string | null; publicKey: string }, verifiedChange = false, existing = false) {
   const check = verifiedChange ? "match" : await checkContact(user, keys, target.id, target.email, target.publicKey);
   if (check === "changed" || (existing && check === "new")) {
     throw new Error("La clé de cette personne a changé ou n'est pas connue de ce navigateur : vérifie son empreinte avant de continuer.");
   }
   const sealed = await seal(fromB64(target.publicKey), utf8(JSON.stringify(machineKeys(m))), AAD.machineShare(m.id));
   await api.put(`/machines/${m.id}/shares/${target.id}`, { sealed });
-  await pinContact(user, keys, target.id, target.email, target.publicKey);
+  await pinContact(user, keys, target.id, target.email, target.publicKey, target.name);
 }
 
 export async function unshareMachine(id: string, userId: string) {

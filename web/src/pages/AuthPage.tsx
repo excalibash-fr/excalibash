@@ -25,7 +25,7 @@ export function AuthPage({ mode }: { mode: Mode }) {
   const [pending, setPending] = useState<(Session & { recoveryKey: string }) | null>(null);
   const [website, setWebsite] = useState("");
   // Email step: after sign-up (keys + recovery key in memory) or after a login refused for an unverified email.
-  const [verifying, setVerifying] = useState<{ email: string; keys?: KeyPair; recoveryKey?: string; password?: string } | null>(null);
+  const [verifying, setVerifying] = useState<{ email: string; authKey?: string; keys?: KeyPair; recoveryKey?: string; password?: string } | null>(null);
   // Second-factor step: after the password (or the recovery key) of an account that has one. `to` is where to go next.
   const [mfa, setMfa] = useState<{ step: MfaStep; to: string } | null>(null);
 
@@ -52,12 +52,12 @@ export function AuthPage({ mode }: { mode: Mode }) {
       <VerifyScreen
         email={verifying.email}
         onSubmit={async (code) => {
-          if (verifying.keys && verifying.recoveryKey) {
-            const s = await verifyEmail(verifying.email, code, verifying.keys);
+          if (verifying.keys && verifying.authKey && verifying.recoveryKey) {
+            const s = await verifyEmail(verifying.email, code, verifying.authKey, verifying.keys);
             setPending({ ...s, recoveryKey: verifying.recoveryKey });
             setVerifying(null);
           } else {
-            await checkCode(verifying.email, code);
+            await checkCode(verifying.email, code, verifying.password ?? "");
             const s = await login(verifying.email, verifying.password ?? "");
             if ("mfaRequired" in s) {
               setMfa({ step: s, to: next });
@@ -102,7 +102,7 @@ export function AuthPage({ mode }: { mode: Mode }) {
       if (mode === "register") {
         if (website) return;
         const r = await register({ email: form.email, name: form.name, password: form.password, invite, setupCode: setup ? form.setupCode : undefined });
-        if ("needsVerification" in r) setVerifying({ email: r.email, keys: r.keys, recoveryKey: r.recoveryKey });
+        if ("needsVerification" in r) setVerifying({ email: r.email, authKey: r.authKey, keys: r.keys, recoveryKey: r.recoveryKey });
         else setPending(r);
       } else if (mode === "recover") {
         const s = await recover(form.email, form.recoveryKey, form.password);

@@ -36,6 +36,11 @@ export type Node = Omit<RawItem, "encName" | "keyWrap"> & {
   direct: boolean;
   /** Its key also comes from its parent's wrap: whoever holds the parent's key already holds this one. */
   wrapped: boolean;
+  /**
+   * Its folder's key should open it and does not: an editor broke the link, or the server put it there to
+   * have us use a key of its own. It can be read, never written to (and its owner can still rotate its keys).
+   */
+  suspect: boolean;
   /** Its parent is not visible to us: a top-level entry (own root or shared with us). */
   root: boolean;
   grantedBy: string | null;
@@ -58,6 +63,7 @@ export async function decryptTree(user: User, keys: KeyPair, items: RawItem[], g
       const parent = it.parentId && raw.has(it.parentId) ? await resolve(it.parentId) : null;
       let key: SymKey | null = null;
       let underParent = false;
+      let suspect = false;
       try {
         // An editor can move an item and write its wrap: a bad one must not hide a valid grant.
         const wrapped = parent?.key && it.keyWrap ? await unwrapKey(parent.key, it.keyWrap, AAD.wrap(id, it.parentId!)).catch(() => null) : null;
@@ -69,6 +75,7 @@ export async function decryptTree(user: User, keys: KeyPair, items: RawItem[], g
           console.warn("[excalibash] clé d'accès contredite par celle du dossier parent : ignorée", id);
           key = wrapped;
         } else key = wrapped ?? granted;
+        suspect = !!parent?.key && !wrapped;
       } catch {
         key = null;
       }
@@ -76,8 +83,9 @@ export async function decryptTree(user: User, keys: KeyPair, items: RawItem[], g
       if (key) name = await unboxText(key, it.encName, AAD.name(id)).catch(() => "⚠ illisible");
       let role: Role = grant?.role ?? parent?.role ?? "viewer";
       if (grant && parent && RANK[parent.role] > RANK[grant.role]) role = parent.role;
+      if (suspect) role = "viewer";
       const { encName: _n, keyWrap: _k, ...rest } = it;
-      const node: Node = { ...rest, name, key, role, direct: !!grant, wrapped: underParent, root: !parent, grantedBy: grant?.grantedBy ?? null };
+      const node: Node = { ...rest, name, key, role, direct: !!grant, wrapped: underParent, suspect, root: !parent, grantedBy: grant?.grantedBy ?? null };
       out.set(id, node);
       return node;
     })();
@@ -195,6 +203,12 @@ export const sortNodes = (list: Node[], sort: string) =>
 
 type Ctx = { user: User; keys: KeyPair; nodes: Map<string, Node> };
 
+/** The key to write under, or to hand to someone. */
+function trustedKeyOf(ctx: Ctx, id: string): SymKey {
+  if (ctx.nodes.get(id)?.suspect) throw new Error("La clé de cet élément n'est pas confirmée par celle de son dossier : rien n'y est écrit par sécurité.");
+  return keyOf(ctx, id);
+}
+
 function keyOf(ctx: Ctx, id: string): SymKey {
   const k = ctx.nodes.get(id)?.key;
   if (!k) throw new Error("Clé indisponible pour cet élément");
@@ -203,7 +217,7 @@ function keyOf(ctx: Ctx, id: string): SymKey {
 
 /** Placement of a new/moved item under `parentId`, or at the user's root. */
 async function placement(ctx: Ctx, id: string, key: SymKey, parentId: string | null) {
-  if (parentId) return { parentId, keyWrap: await wrapKey(keyOf(ctx, parentId), key, AAD.wrap(id, parentId)) };
+  if (parentId) return { parentId, keyWrap: await wrapKey(trustedKeyOf(ctx, parentId), key, AAD.wrap(id, parentId)) };
   return { parentId: null, ownerKey: await sealKey(ctx.keys.pub, key, AAD.grant(id, ctx.user.id)) };
 }
 
@@ -229,7 +243,7 @@ export async function createItem(ctx: Ctx, kind: "folder" | "board", parentId: s
 }
 
 export async function renameItem(ctx: Ctx, id: string, name: string) {
-  const key = keyOf(ctx, id);
+  const key = trustedKeyOf(ctx, id);
   await api.patch(`/items/${id}`, { encName: await boxText(key, name, AAD.name(id)) });
 }
 
@@ -292,7 +306,7 @@ export async function fetchPreview(key: SymKey, boardId: string): Promise<string
 
 // ---- Sharing ---------------------------------------------------------------------------
 
-export type Member = { userId: string; role: Role; name: string; email: string; publicKey: string; color: string };
+export type Member = { userId: string; role: Role; name: string; email?: string | null; publicKey: string; color: string };
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
@@ -303,14 +317,14 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  * (or that email) is refused unless the user explicitly verified the new fingerprint.
  * `existing`: the person already has access (role change), so their key must already be pinned.
  */
-export async function shareItem(ctx: Ctx, id: string, target: { id: string; email: string; publicKey: string }, role: Role, verifiedChange = false, existing = false) {
+export async function shareItem(ctx: Ctx, id: string, target: { id: string; name?: string; email?: string | null; publicKey: string }, role: Role, verifiedChange = false, existing = false) {
   const check = verifiedChange ? "match" : await checkContact(ctx.user, ctx.keys, target.id, target.email, target.publicKey);
   if (check === "changed" || (existing && check === "new")) {
-    throw new Error(`La clé de ${target.email} a changé ou n'est pas connue de ce navigateur : vérifie son empreinte avant de continuer.`);
+    throw new Error(`La clé de ${target.name ?? target.email ?? "cette personne"} a changé ou n'est pas connue de ce navigateur : vérifie son empreinte avant de continuer.`);
   }
-  const wrappedKey = await sealKey(fromB64(target.publicKey), keyOf(ctx, id), AAD.grant(id, target.id));
+  const wrappedKey = await sealKey(fromB64(target.publicKey), trustedKeyOf(ctx, id), AAD.grant(id, target.id));
   await api.put(`/items/${id}/grants/${target.id}`, { role, wrappedKey });
-  await pinContact(ctx.user, ctx.keys, target.id, target.email, target.publicKey);
+  await pinContact(ctx.user, ctx.keys, target.id, target.email, target.publicKey, target.name);
 }
 
 export { checkContact };
@@ -323,7 +337,7 @@ type RotationSnapshot = {
   boards: { id: string; elements: Entry[]; files: Record<string, string>; preview: string | null }[];
   terminals: RotatedSession[];
   webs?: RotatedSession[];
-  grants: { itemId: string; userId: string; role: Role; email: string; publicKey: string }[];
+  grants: { itemId: string; userId: string; role: Role; name: string; email: string | null; publicKey: string }[];
 };
 
 /**
@@ -365,6 +379,16 @@ export async function revokeAccess(ctx: Ctx, rootId: string, userId: string, onP
     onProgress?.("Récupération du contenu chiffré…");
     const snap = await api.get<RotationSnapshot>(`/items/${rootId}/rotation`);
     const root = snap.items.find((i) => i.id === rootId)!;
+
+    // The person being removed must not get the new keys through another door: a second account with the
+    // same key or email, or a share of their own on something inside.
+    const gone = snap.grants.find((g) => g.itemId === rootId && g.userId === userId);
+    const same = (g: RotationSnapshot["grants"][number]) => g.userId === userId || (!!gone && (g.publicKey === gone.publicKey || (!!g.email && g.email.toLowerCase() === gone.email?.toLowerCase())));
+    const other = snap.grants.find((g) => !(g.itemId === rootId && g.userId === userId) && g.userId !== ctx.user.id && same(g));
+    if (other) {
+      const where = ctx.nodes.get(other.itemId)?.name ?? "un élément de ce dossier";
+      throw new Error(`${other.name} a aussi un accès direct à « ${where} »${other.userId === userId ? "" : " (même clé ou même email, autre compte)"} : retire-le d'abord, puis recommence.`);
+    }
 
     // Old keys, re-derived from the snapshot itself (not from a possibly stale cache). An item whose
     // wrap doesn't open (nor, then, anything below it) has no old key: its content is unreadable to
@@ -463,7 +487,7 @@ export async function revokeAccess(ctx: Ctx, rootId: string, userId: string, onP
       if (g.itemId === rootId && g.userId === userId) continue;
       // New keys only go to keys we pinned when sharing: a member (or key) slipped in by the server gets nothing.
       if (g.userId !== ctx.user.id && (await checkContact(ctx.user, ctx.keys, g.userId, g.email, g.publicKey)) !== "match") {
-        throw new Error(`Clé non vérifiée pour ${g.email} : rotation annulée par sécurité.`);
+        throw new Error(`Clé non vérifiée pour ${g.name} : rotation annulée par sécurité.`);
       }
       const pub = g.userId === ctx.user.id ? ctx.keys.pub : fromB64(g.publicKey);
       grants.push({ itemId: g.itemId, userId: g.userId, wrappedKey: await sealKey(pub, newKeys.get(g.itemId)!, AAD.grant(g.itemId, g.userId)) });
