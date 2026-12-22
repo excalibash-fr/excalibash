@@ -150,7 +150,8 @@ export function findUserByEmail(email: string): UserRow | undefined {
 /**
  * The account a login names, and which credentials it uses: an email (with an "@"), or else a display name,
  * case-insensitive, for accounts that set up name login (their own salt and proof, see db.ts). A name shared by
- * several accounts identifies none of them: those log in with their email.
+ * several accounts belongs to the first who took it: nobody can break someone's name login by taking their
+ * name. The others log in with their email.
  */
 export function findUserForLogin(login: string): { row: UserRow; byName: boolean } | undefined {
   const v = login.trim();
@@ -159,8 +160,22 @@ export function findUserForLogin(login: string): { row: UserRow; byName: boolean
     const row = findUserByEmail(v);
     return row && { row, byName: false };
   }
-  const rows = db.prepare("SELECT * FROM users WHERE name = ? COLLATE NOCASE LIMIT 2").all(v) as UserRow[];
-  return rows.length === 1 && rows[0].name_auth_hash && rows[0].name_salt && rows[0].name_enc_private_key ? { row: rows[0], byName: true } : undefined;
+  const rows = db
+    .prepare("SELECT * FROM users WHERE name = ? COLLATE NOCASE AND name_auth_hash IS NOT NULL AND name_salt IS NOT NULL AND name_enc_private_key IS NOT NULL ORDER BY name_since, created_at LIMIT 1")
+    .all(v) as UserRow[];
+  return rows[0] && { row: rows[0], byName: true };
+}
+
+/** Whether `viewer` may see this person's email: it is theirs, or open, or they found them by it. */
+export function knowsEmail(viewer: string, r: { id: string; findable_email: number }): boolean {
+  if (viewer === r.id || r.findable_email) return true;
+  return !!db.prepare("SELECT 1 FROM known_emails WHERE user_id = ? AND contact_id = ?").get(viewer, r.id);
+}
+
+/** Sessions (token hashes) that no longer let their holder in. */
+export function deadSessions(hashes: Iterable<string>): string[] {
+  const live = db.prepare("SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.suspended = 0");
+  return [...hashes].filter((h) => !live.get(h, Date.now()));
 }
 
 export function getUserRow(id: string): UserRow | undefined {
@@ -320,12 +335,16 @@ export function pruneSessions(): void {
 // ---- Rate limiting for credential endpoints ---------------------------------------
 
 const buckets = new Map<string, { count: number; reset: number }>();
+const MAX_BUCKETS = 50_000;
 
 /** Allows `limit` attempts per `windowMs` for a key (IP, or IP + email). */
 export function rateLimit(key: string, limit = 10, windowMs = 60_000): boolean {
   const now = Date.now();
   const b = buckets.get(key);
   if (!b || b.reset < now) {
+    // Bounded: past the cap, the oldest key is forgotten.
+    if (b) buckets.delete(key);
+    else if (buckets.size >= MAX_BUCKETS) buckets.delete(buckets.keys().next().value!);
     buckets.set(key, { count: 1, reset: now + windowMs });
     return true;
   }

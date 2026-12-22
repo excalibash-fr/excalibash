@@ -4,10 +4,10 @@ import { db, isClientId } from "../db.ts";
 import { rateLimit, requireUser, sha256 } from "../auth.ts";
 import { getMachine } from "../access.ts";
 import { assertNotLocked, failed } from "../lockout.ts";
-import { HttpError, blob, publicUrl } from "../http.ts";
+import { HttpError, blob, isPlainHttp, publicUrl } from "../http.ts";
 import { certHashFor, pinFor } from "../tls.ts";
 import { windowsCommand } from "../installWindows.ts";
-import { pinPreamble } from "../install.ts";
+import { fetchAgent, inMain, installPaths, pinPreamble } from "../install.ts";
 
 // Pairing a machine with a short code typed on it (no copy-paste). The agent registers the
 // public key it generated on the machine; the owner's browser shows its fingerprint, the owner
@@ -17,6 +17,7 @@ import { pinPreamble } from "../install.ts";
 const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"; // no 0/O, 1/I/L
 const CODE_LEN = 6;
 const TTL = 10 * 60_000;
+const MAX_PER_USER = 5;
 
 type Pairing = {
   code: string;
@@ -58,6 +59,10 @@ function owned(req: Request): Pairing {
 }
 
 pairingOwnerApi.post("/", (req, res) => {
+  if (!rateLimit(`pairnew:${req.user!.id}`, 30)) throw new HttpError(429, "Trop de codes demandés : réessaie dans une minute");
+  // Oldest first: a code left behind by a closed page makes room for the new one.
+  const mine = [...pairings.values()].filter((p) => p.ownerId === req.user!.id);
+  for (const p of mine.slice(0, Math.max(0, mine.length - MAX_PER_USER + 1))) pairings.delete(p.code);
   let code = "";
   do code = Array.from({ length: CODE_LEN }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
   while (pairings.has(code));
@@ -69,6 +74,8 @@ pairingOwnerApi.post("/", (req, res) => {
     code: display(code),
     expiresAt: p.expires,
     command: `${curl} ${publicUrl(req)}/p/${code} | sh`,
+    // Whoever is on the network path could replace the script: the browser warns.
+    plainHttp: isPlainHttp(publicUrl(req)),
     windowsCommand: windowsCommand(`${publicUrl(req)}/p/${code}.ps1`, certHashFor(req)),
   });
 });
@@ -85,6 +92,7 @@ pairingOwnerApi.post("/:code/approve", (req, res) => {
   if (blob(req.body.agentPub, 100) !== p.agentPub) throw new HttpError(409, "La clé de la machine a changé : recommence");
   if (!isClientId(req.body.id) || getMachine(req.body.id)) throw new HttpError(400, "Identifiant invalide");
   const token = "eba_" + randomBytes(24).toString("base64url");
+  const sealedAuth = blob(req.body.sealedAuth, 300); // checked before anything is written
   db.prepare(
     "INSERT INTO machines (id, owner_id, enc_name, enc_pub, enc_auth, token_hash, created_at, share_boards) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
@@ -97,7 +105,7 @@ pairingOwnerApi.post("/:code/approve", (req, res) => {
     Date.now(),
     req.body.shareBoards === false ? 0 : 1,
   );
-  p.approved = { token, sealedAuth: blob(req.body.sealedAuth, 300) };
+  p.approved = { token, sealedAuth };
   res.json({ ok: true });
 });
 
@@ -123,7 +131,8 @@ pairingAgentApi.post("/:code", async (req, res) => {
   const pub = blob(req.body.pub, 60);
   if (Buffer.from(pub, "base64url").length !== 32) throw new HttpError(400, "Clé invalide");
   p.agentPub = pub;
-  p.agentName = String(req.body.name ?? "").slice(0, 64);
+  // Shown next to the fingerprint and the confirmation code, and anyone may send it: a host name, not a sentence.
+  p.agentName = String(req.body.name ?? "").replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 40);
   res.status(202).json({ ok: true });
 });
 
@@ -146,24 +155,14 @@ pairingAgentApi.get("/:code", async (req, res) => {
 /** Installer for `curl …/p/<code> | sh`: download the agent, pair, then run it as a service. */
 export function pairScript(server: string, code: string, pin: string | null): string {
   const safe = normalize(code).slice(0, 12);
-  const download = pin
-    ? `curl -k --pinnedpubkey "$PIN" -fsSL "$SERVER/downloads/excalibash-agent-$OS-$ARCH" -o "$BIN.tmp"`
-    : `if command -v curl >/dev/null 2>&1; then curl -fsSL "$SERVER/downloads/excalibash-agent-$OS-$ARCH" -o "$BIN.tmp"
-else wget -qO "$BIN.tmp" "$SERVER/downloads/excalibash-agent-$OS-$ARCH"; fi`;
-  return `#!/bin/sh
-set -eu
+  return inMain(`set -eu
 SERVER='${server.replace(/'/g, "")}'
 CODE='${safe}'
 ${pinPreamble(pin)}case "$(uname -s)" in Linux) OS=linux ;; Darwin) OS=darwin ;; *) echo "OS non supporté : $(uname -s)" >&2; exit 1 ;; esac
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) echo "architecture non supportée : $(uname -m)" >&2; exit 1 ;; esac
-BIN_DIR="$HOME/.local/bin"
-BIN="$BIN_DIR/excalibash-agent"
-mkdir -p "$BIN_DIR"
-echo "→ téléchargement de l'agent $OS/$ARCH"
-${download}
-chmod +x "$BIN.tmp" && mv "$BIN.tmp" "$BIN"
-"$BIN" --server "$SERVER"${pin ? ' --pin "$PIN"' : ""} --pair "$CODE" --pair-only --name "$(hostname)"
-CONFIG="$HOME/.config/excalibash/agent.json"
+${installPaths}${fetchAgent(pin)}mv -f "$TMP" "$BIN"
+# The code goes in the environment: arguments are readable by every user of the machine.
+EXCALIBASH_PAIR="$CODE" "$BIN" --server "$SERVER"${pin ? ' --pin "$PIN"' : ""} --config "$CONFIG" --pair-only --name "$(hostname)"
 
 # Start with the machine, whatever it runs: system service (root), user service with linger,
 # or a @reboot crontab entry. The agent reconnects on its own once started.
@@ -219,5 +218,5 @@ else
   echo "✓ agent lancé (Ctrl+C pour arrêter). Après un redémarrage : $BIN"
   exec "$BIN" --config "$CONFIG"
 fi
-`;
+`);
 }

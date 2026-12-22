@@ -5,7 +5,14 @@ agent/dist
 agent/excalibash-agent
 data
 data-dev
-.git
+.git/config
+.git/hooks
+.git/logs
+.git/index
 .claude
 .env
 docs
+**/.env
+**/.env.*
+**/*.key
+**/*.pem

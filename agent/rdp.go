@@ -125,7 +125,8 @@ func (r *remote) rdcpFail(code int, x224 []byte, format string, args ...any) int
 }
 
 // rdpTLS is the client side towards the RDP server. Its certificate is not checked here: the chain
-// goes back to the browser, which binds CredSSP to the server's key. Old servers still offer
+// goes back to the browser, which binds CredSSP to the server's key, or asks the user when the
+// server doesn't use CredSSP. Old servers still offer
 // TLS 1.0 and RSA key exchange only, hence the wide settings.
 func rdpTLS(conn net.Conn, host string) *tls.Conn {
 	suites := []uint16{}

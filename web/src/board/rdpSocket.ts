@@ -44,6 +44,40 @@ export function derLength(b: Uint8Array): number {
   return head + n > MAX_FIRST_PDU ? -1 : head + n;
 }
 
+/**
+ * Whether the gateway's answer says the server chose NLA (CredSSP), read from its X.224 Connection Confirm:
+ * PROTOCOL_HYBRID or HYBRID_EX. Without it the password goes to whoever answered, over an unchecked TLS link.
+ * An answer without a Connection Confirm (an error of the gateway) has nothing to protect: true.
+ */
+export function answerUsesNla(pdu: Uint8Array): boolean {
+  const element = (at: number) => {
+    let n = pdu[at + 1] ?? 0;
+    let body = at + 2;
+    if (n & 0x80) {
+      const size = n & 0x7f;
+      n = 0;
+      for (let i = 0; i < size; i++) n = n * 256 + (pdu[body + i] ?? 0);
+      body += size;
+    }
+    return { tag: pdu[at], body, end: body + n };
+  };
+  const seq = element(0);
+  let error = false;
+  for (let at = seq.body; at < seq.end; ) {
+    const field = element(at);
+    if (field.end <= at) return false;
+    if (field.tag === 0xa1) error = true;
+    if (field.tag === 0xa6) {
+      const x = element(field.body);
+      const cc = pdu.subarray(x.body, x.end);
+      // TPKT (4) + X.224 CC (7), then RDP_NEG_RSP: type 2, flags, length, protocol. None at all: old RDP security.
+      return error || (cc.length >= 19 && cc[11] === 2 && (cc[15] & 0x0a) !== 0);
+    }
+    at = field.end;
+  }
+  return error;
+}
+
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
   const out = new Uint8Array(a.length + b.length);
   out.set(a);
@@ -85,17 +119,21 @@ export class TermSocket extends EventTarget {
   private port: TermPort;
   private term: string;
   private onLocalClose: () => void;
+  private admit: (first: Uint8Array) => boolean | Promise<boolean>;
+  private held = false;
   private off: (() => void) | null = null;
   private replayed = false;
   /** Bytes of the first answer, until it is complete; null once delivered. */
   private first: Uint8Array | null = new Uint8Array(0);
 
-  constructor(url: string, port: TermPort, term: string, onLocalClose: () => void = () => {}) {
+  /** `admit` sees the gateway's first answer before IronRDP does: false closes the connection, nothing more is sent. */
+  constructor(url: string, port: TermPort, term: string, onLocalClose: () => void = () => {}, admit: (first: Uint8Array) => boolean | Promise<boolean> = () => true) {
     super();
     this.url = url;
     this.port = port;
     this.term = term;
     this.onLocalClose = onLocalClose;
+    this.admit = admit;
     this.off = port.subscribe(term, {
       // A fresh session: the replay is the beginning of the stream. A second replay (after a
       // reconnection to the board server) repeats bytes already handed over: dropped.
@@ -161,7 +199,7 @@ export class TermSocket extends EventTarget {
   private pending: Uint8Array[] = [];
 
   private receive(data: Uint8Array) {
-    if (this.readyState === CONNECTING) {
+    if (this.readyState === CONNECTING || (this.held && this.readyState === OPEN)) {
       if (data.length) this.pending.push(data);
       return;
     }
@@ -186,8 +224,24 @@ export class TermSocket extends EventTarget {
       }
       this.first = null;
       this.gotAnswer = true;
-      this.message(buf.subarray(0, n));
-      if (buf.length > n) this.message(buf.subarray(n));
+      const pdu = buf.subarray(0, n);
+      const rest = buf.subarray(n);
+      const go = () => {
+        this.message(pdu);
+        if (rest.length) this.message(rest);
+      };
+      const verdict = this.admit(pdu);
+      if (verdict === true) return go();
+      this.held = true;
+      void Promise.resolve(verdict)
+        .catch(() => false)
+        .then((yes) => {
+          if (this.readyState !== OPEN) return;
+          this.held = false;
+          if (!yes) return this.close(1000, "connexion refusée");
+          go();
+          this.receive(new Uint8Array(0));
+        });
       return;
     }
     this.message(data);

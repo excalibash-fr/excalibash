@@ -119,7 +119,7 @@ func (w *webHub) wsOpen(msg message, out *outbox) {
 	if !ok || !validSid.MatchString(msg.Sid) {
 		return
 	}
-	if !tsInWindow(ts) {
+	if !tsFresh(ts) {
 		debugf("ws %s: timestamp out of window", msg.ID)
 		return
 	}
@@ -169,6 +169,11 @@ func (w *webHub) wsOpen(msg message, out *outbox) {
 		fail(400)
 		return
 	}
+	path, ok := underTarget(t.target.Path, ref.Path)
+	if !ok {
+		fail(400)
+		return
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &wsSock{id: msg.ID, sid: msg.Sid, key: t.key, ready: make(chan struct{}), ctx: ctx, cancel: cancel, queue: make(chan wsItem, wsQueueSize), out: out}
@@ -189,15 +194,15 @@ func (w *webHub) wsOpen(msg message, out *outbox) {
 	w.mu.Unlock()
 
 	dest := *t.target
-	dest.Path = underTarget(t.target.Path, ref.Path)
-	dest.RawQuery = ref.RawQuery
+	dest.Path, dest.RawQuery = path, ref.RawQuery
 	header := http.Header{"Origin": {t.target.Scheme + "://" + t.target.Host}}
 	if spec.Cookie != "" {
 		header.Set("Cookie", spec.Cookie)
 	}
 	dctx, dcancel := context.WithTimeout(ctx, wsDialTimeout)
 	conn, resp, err := websocket.Dial(dctx, dest.String(), &websocket.DialOptions{
-		HTTPClient:      &http.Client{Transport: t.wsTransport()},
+		// A redirect would leave the sealed target (another port, another host).
+		HTTPClient:      &http.Client{Transport: t.wsTransport(), CheckRedirect: noRedirect},
 		HTTPHeader:      header,
 		Host:            t.hostHeader,
 		Subprotocols:    spec.Protos,

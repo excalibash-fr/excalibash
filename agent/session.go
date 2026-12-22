@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -57,7 +57,8 @@ type source interface {
 type session struct {
 	id      string
 	src     source
-	pending []byte // plaintext output produced while disconnected
+	in      *inputQueue // keystrokes waiting for a local shell (a remote session has its own queue)
+	pending []byte      // plaintext output produced while disconnected
 	exited  bool
 	code    int
 
@@ -247,6 +248,11 @@ func (m *manager) open(msg message, out *outbox) {
 	}
 
 	s := &session{id: msg.ID, src: src, key: key, gen: randomID(6), senders: map[string]*sender{}}
+	if _, queued := src.(*remote); !queued {
+		// A program that does not read its input must only block its own session, never the agent.
+		s.in = newInputQueue()
+		go func() { _, _ = io.Copy(src, s.in) }()
+	}
 	log.Printf("session %s started (%s)", s.id, src.describe())
 	out.send(message{T: "opened", ID: s.id, Pid: src.pid()})
 	m.mu.Lock()
@@ -276,6 +282,9 @@ func (m *manager) pump(s *session) {
 	}()
 
 	code := s.src.wait()
+	if s.in != nil {
+		s.in.close()
+	}
 	// Background jobs may keep the PTY open; give the reader a moment to drain.
 	select {
 	case <-readDone:
@@ -288,7 +297,8 @@ func (m *manager) pump(s *session) {
 	m.emitExit(s, code)
 }
 
-// rekey switches a session to a new terminal key; output restarts in a new gen.
+// rekey switches a session to a new terminal key; output restarts in a new gen. The server repeats
+// the current key at every reconnection, in case it changed meanwhile: the same key changes nothing.
 func (m *manager) rekey(msg message) {
 	// A remote session keeps its target: only the key is taken from the new payload.
 	key, _, err := m.openKey(msg.ID, msg.Key)
@@ -298,7 +308,7 @@ func (m *manager) rekey(msg message) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if s := m.sessions[msg.ID]; s != nil {
+	if s := m.sessions[msg.ID]; s != nil && !bytes.Equal(s.key, key) {
 		s.key, s.gen, s.seq = key, randomID(6), 0
 		s.senders = map[string]*sender{}
 		m.sendOutput(s, nil)
@@ -342,10 +352,15 @@ func (m *manager) input(msg message) {
 		return
 	}
 	s.remember(msg.S, msg.K)
-	src := s.src
+	src, in := s.src, s.in
 	m.mu.Unlock()
 
-	if _, err := src.Write(pt); err != nil && !errors.Is(err, os.ErrClosed) {
+	if in != nil {
+		err = in.push(pt)
+	} else {
+		_, err = src.Write(pt)
+	}
+	if err != nil && !errors.Is(err, os.ErrClosed) {
 		log.Printf("input %s: %v", msg.ID, err)
 	}
 }
@@ -394,16 +409,13 @@ func (m *manager) closeAll() {
 	}
 }
 
+// childEnv is the environment of the programs the agent starts: its own, without its secrets.
+func childEnv() []string {
+	return filterEnv(os.Environ(), "EXCALIBASH_TOKEN", "EXCALIBASH_KEY", "EXCALIBASH_PAIR")
+}
+
 func shellEnv() []string {
-	env := make([]string, 0, len(os.Environ())+3)
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "TERM=") || strings.HasPrefix(kv, "COLORTERM=") ||
-			strings.HasPrefix(kv, "EXCALIBASH_TOKEN=") || strings.HasPrefix(kv, "EXCALIBASH_KEY=") {
-			continue
-		}
-		env = append(env, kv)
-	}
-	return append(env, "TERM=xterm-256color", "COLORTERM=truecolor", "EXCALIBASH=1")
+	return append(filterEnv(childEnv(), "TERM", "COLORTERM"), "TERM=xterm-256color", "COLORTERM=truecolor", "EXCALIBASH=1")
 }
 
 func exitCode(cmd *exec.Cmd, err error) int {

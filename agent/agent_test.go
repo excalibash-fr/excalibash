@@ -308,6 +308,49 @@ func TestRekey(t *testing.T) {
 	send(t, c, message{T: "close", ID: "t6"})
 }
 
+// The server repeats the current key at every reconnection: the same key must not restart the gen
+// (browsers bind their keystrokes to it), a key rotated in the meantime must take over.
+func TestRekeyOnReconnect(t *testing.T) {
+	base, conns := fakeServer(t)
+	h := newHarness(t)
+	startAgent(t, base, h)
+	c := <-conns
+	recv(t, c) // hello
+
+	first := h.sealedKey(t, "t7")
+	send(t, c, message{T: "open", ID: "t7", Key: first})
+	recv(t, c) // opened
+	h.waitGen(t, c, "t7")
+	c.Close(websocket.StatusGoingAway, "bye")
+
+	c = <-conns
+	recv(t, c) // hello
+	h.waitGen(t, c, "t7")
+	gen := h.gen["t7"]
+	send(t, c, message{T: "rekey", ID: "t7", Key: first})
+	send(t, c, h.input(t, "t7", "tab", 1, now(), "echo sa''me\n"))
+	h.waitOutput(t, c, "t7", "same")
+	if h.gen["t7"] != gen {
+		t.Fatal("repeating the current key started a new gen")
+	}
+	c.Close(websocket.StatusGoingAway, "bye")
+
+	c = <-conns
+	recv(t, c) // hello
+	h.prev["t7"] = [][]byte{h.keys["t7"]}
+	send(t, c, message{T: "rekey", ID: "t7", Key: h.sealedKey(t, "t7")})
+	deadline := time.Now().Add(5 * time.Second)
+	for h.gen["t7"] == gen {
+		if time.Now().After(deadline) {
+			t.Fatal("the rotated key did not take over")
+		}
+		h.waitGen(t, c, "t7")
+	}
+	send(t, c, h.input(t, "t7", "tab", 1, now(), "echo ro''tated\n"))
+	h.waitOutput(t, c, "t7", "rotated")
+	send(t, c, message{T: "close", ID: "t7"})
+}
+
 func TestReconnectKeepsSession(t *testing.T) {
 	base, conns := fakeServer(t)
 	h := newHarness(t)

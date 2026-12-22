@@ -1,14 +1,14 @@
 import { Router, type Request } from "express";
 import { randomBytes } from "node:crypto";
-import { db, isClientId } from "../db.ts";
-import { getUserRow, requireUser, sha256 } from "../auth.ts";
+import { db, isClientId, jsonIds } from "../db.ts";
+import { getUserRow, knowsEmail, requireUser, sha256 } from "../auth.ts";
 import { atLeast, getItem, getMachine, isTrashed, linkHolds, machineAccess, roleOn, type MachineRow } from "../access.ts";
 import { machineNote, machineSessionCount, parseCaps, disconnectMachine, dropMachine, dropMachineTerminalsWhere, isMachineOnline } from "../terminals.ts";
 import { dropMachineTunnels, dropMachineTunnelsWhere } from "../tunnels.ts";
 import { notify } from "../notify.ts";
 import { probeRefusal, relayProbe } from "../probes.ts";
 import { relayUpdate, updateRefusal } from "../agentUpdate.ts";
-import { HttpError, blob, mailLink, pid, publicUrl } from "../http.ts";
+import { HttpError, blob, mailLink, mailName, pid, publicUrl } from "../http.ts";
 import { certHashFor, pinFor } from "../tls.ts";
 import { windowsCommand } from "../installWindows.ts";
 
@@ -63,7 +63,7 @@ export function closeLostSessions(machineId: string) {
   const m = getMachine(machineId);
   if (!m) return;
   const lost = (t: { boardId: string; createdBy: string | null }) =>
-    !!t.createdBy && (!machineAccess(t.createdBy, m, t.boardId) || !atLeast(roleOn(t.createdBy, t.boardId), "editor"));
+    !t.createdBy || !machineAccess(t.createdBy, m, t.boardId) || !atLeast(roleOn(t.createdBy, t.boardId), "editor");
   dropMachineTerminalsWhere(m.id, lost);
   dropMachineTunnelsWhere(m.id, lost);
 }
@@ -73,12 +73,11 @@ export function closeLostSessions(machineId: string) {
  * opened on them by people who lost access to the machine are closed.
  */
 export function recheckBoardSessions(boardIds: Iterable<string>) {
-  const ids = [...boardIds];
-  if (!ids.length) return;
-  const marks = ids.map(() => "?").join(",");
+  const ids = jsonIds(boardIds);
+  if (ids === "[]") return;
   const machines = db
-    .prepare(`SELECT machine_id AS id FROM terminals WHERE board_id IN (${marks}) UNION SELECT machine_id FROM tunnels WHERE board_id IN (${marks})`)
-    .all(...ids, ...ids) as { id: string }[];
+    .prepare(`SELECT machine_id AS id FROM terminals WHERE board_id IN (SELECT value FROM json_each(?)) UNION SELECT machine_id FROM tunnels WHERE board_id IN (SELECT value FROM json_each(?))`)
+    .all(ids, ids) as { id: string }[];
   for (const { id } of machines) closeLostSessions(id);
 }
 
@@ -158,12 +157,13 @@ machinesApi.patch("/:id", (req, res) => {
 
 machinesApi.get("/:id/shares", (req, res) => {
   const m = own(req);
-  const shares = db
+  const rows = db
     .prepare(
-      `SELECT s.user_id AS userId, u.name, u.email, u.color, u.public_key AS publicKey FROM machine_shares s JOIN users u ON u.id = s.user_id
+      `SELECT s.user_id AS userId, u.name, u.email, u.color, u.public_key AS publicKey, u.id, u.findable_email FROM machine_shares s JOIN users u ON u.id = s.user_id
        WHERE s.machine_id = ? ORDER BY s.created_at`,
     )
-    .all(m.id);
+    .all(m.id) as { id: string; email: string; findable_email: number }[];
+  const shares = rows.map(({ id, findable_email, email, ...s }) => ({ ...s, email: knowsEmail(m.owner_id, { id, findable_email }) ? email : null }));
   const boards = (db.prepare("SELECT board_id AS id FROM machine_boards WHERE machine_id = ? ORDER BY created_at").all(m.id) as { id: string }[]).map((b) => b.id);
   res.json({ shares, boards });
 });
@@ -180,9 +180,9 @@ machinesApi.put("/:id/shares/:userId", (req, res) => {
      ON CONFLICT(machine_id, user_id) DO UPDATE SET sealed = excluded.sealed`,
   ).run(m.id, target.id, blob(req.body.sealed, 2000), Date.now());
   if (isNew) {
-    notify(req, [target.id], "itemShared", `Excalibash : ${req.user!.name} t'a partagé une machine`, () => ({
-      title: `${req.user!.name} t'a partagé une machine`,
-      lines: [`**${req.user!.name}** te permet d'ouvrir des shells et des sites sur une de ses machines, depuis tes tableaux.`],
+    notify(req, [target.id], "itemShared", `Excalibash : ${mailName(req.user!.name)} t'a partagé une machine`, () => ({
+      title: `${mailName(req.user!.name)} t'a partagé une machine`,
+      lines: [`**${mailName(req.user!.name)}** te permet d'ouvrir des shells et des sites sur une de ses machines, depuis tes tableaux.`],
       button: mailLink(req, "/machines", "Voir mes machines"),
       note: "Son nom est chiffré : seul ton navigateur peut le lire, c'est pourquoi il n'apparaît pas ici.",
     }));

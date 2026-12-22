@@ -48,6 +48,21 @@ services:
       REGISTRATIONS_PER_HOUR: ${REGISTRATIONS_PER_HOUR:-50}
       # Code for the first (admin) account. Random and printed in the logs when empty.
       SETUP_CODE: ${SETUP_CODE:-}
+      # Proxies whose X-Forwarded-For is believed: true, false, a number of hops, or addresses (see the README)
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      # Board history: versions kept, days, size per board (MB), minutes between two versions
+      HISTORY_KEEP: ${HISTORY_KEEP:-}
+      HISTORY_DAYS: ${HISTORY_DAYS:-}
+      HISTORY_MAX_MB: ${HISTORY_MAX_MB:-}
+      HISTORY_INTERVAL_MIN: ${HISTORY_INTERVAL_MIN:-}
+    # The server needs no privilege: ports above 1024, its own user, one writable volume.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: ${MEM_LIMIT:-2g}
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
     volumes:
       - excalibash-data:/data
 

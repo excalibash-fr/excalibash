@@ -39,8 +39,9 @@ const (
 )
 
 var (
-	xferIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
-	errLocal = errors.New("transfert disponible seulement sur un shell local")
+	xferIDRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+	errSwapped = errors.New("fichier temporaire remplacé pendant le transfert")
+	errLocal   = errors.New("transfert disponible seulement sur un shell local")
 )
 
 // cwder is implemented by sources that are a local shell with a working directory we can ask for.
@@ -118,7 +119,7 @@ func (h *fileHub) handle(msg message, out *outbox) {
 	if !ok || msg.ID == "" || msg.Rid == "" || len(msg.Rid) > 64 {
 		return
 	}
-	if !tsInWindow(ts) {
+	if !tsFresh(ts) {
 		debugf("file %s: timestamp out of window", msg.ID)
 		return
 	}
@@ -336,7 +337,7 @@ func (h *fileHub) ls(term, rid string, c cwder, op fileOp) {
 		h.replyOnce(term, rid, fileError(err.Error()))
 		return
 	}
-	f, err := os.Open(dir)
+	f, err := os.OpenFile(dir, os.O_RDONLY|openNonblock, 0)
 	if err != nil {
 		h.replyOnce(term, rid, fileError("dossier illisible : "+errText(err)))
 		return
@@ -384,6 +385,9 @@ func errText(err error) string {
 	var pe *os.PathError
 	if errors.As(err, &pe) {
 		return pe.Err.Error()
+	}
+	if errors.Is(err, errSwapped) {
+		return err.Error()
 	}
 	return "erreur"
 }
@@ -510,6 +514,17 @@ func (h *fileHub) putStep(st *putState, c cwder, op fileOp) (body any, end, ok b
 		if !strings.EqualFold(op.SHA256, hex.EncodeToString(st.hash.Sum(nil))) {
 			return bad("empreinte SHA-256 incorrecte")
 		}
+		if st.over {
+			// Lstat: a symlink planted at that name must not lend its target's mode (0666…) to our file.
+			// On the open file, never by its name: someone else may own the folder and swap it.
+			if info, err := os.Lstat(st.final); err == nil && info.Mode().IsRegular() {
+				_ = st.file.Chmod(info.Mode().Perm())
+			}
+		}
+		mine, err := st.file.Stat()
+		if err != nil {
+			return bad("écriture impossible : " + errText(err))
+		}
 		if err := st.file.Sync(); err != nil {
 			return bad("écriture impossible : " + errText(err))
 		}
@@ -517,7 +532,7 @@ func (h *fileHub) putStep(st *putState, c cwder, op fileOp) (body any, end, ok b
 			return bad("écriture impossible : " + errText(err))
 		}
 		st.file = nil
-		if err := installPart(st.part, st.final, st.over); err != nil {
+		if err := installPart(st.part, st.final, st.over, mine); err != nil {
 			os.Remove(st.part)
 			st.part = ""
 			if errors.Is(err, os.ErrExist) {
@@ -533,12 +548,11 @@ func (h *fileHub) putStep(st *putState, c cwder, op fileOp) (body any, end, ok b
 
 // installPart moves the finished part file to its final name. Without overwrite a hard link is
 // used so that a file created meanwhile is never replaced.
-func installPart(part, final string, overwrite bool) error {
+func installPart(part, final string, overwrite bool, mine os.FileInfo) error {
+	if now, err := os.Lstat(part); err != nil || !os.SameFile(now, mine) {
+		return errSwapped
+	}
 	if overwrite {
-		// Lstat: a symlink planted at that name must not lend its target's mode (0666…) to our file.
-		if info, err := os.Lstat(final); err == nil && info.Mode().IsRegular() {
-			_ = os.Chmod(part, info.Mode().Perm())
-		}
 		return os.Rename(part, final)
 	}
 	if err := os.Link(part, final); err == nil {
@@ -619,7 +633,8 @@ func (h *fileHub) get(x *xfer, c cwder, op fileOp) {
 		s.fail("chemin invalide")
 		return
 	}
-	f, err := os.Open(path)
+	// Opening a named pipe waits for a writer: never here.
+	f, err := os.OpenFile(path, os.O_RDONLY|openNonblock, 0)
 	if err != nil {
 		s.fail("ouverture impossible : " + errText(err))
 		return

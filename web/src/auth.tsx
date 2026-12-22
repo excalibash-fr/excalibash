@@ -40,6 +40,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await forgetKeys();
     setKeys(null);
     setUser(null);
+    // What was decrypted also sits in the memory of several modules: start from a clean page.
+    window.location.reload();
   }, []);
 
   return <AuthContext.Provider value={{ user, keys, signedIn, setKeys, setUser, logout }}>{children}</AuthContext.Provider>;

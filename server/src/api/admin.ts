@@ -5,8 +5,8 @@ import { getUserRow, requireAdmin, requireUser, sha256 } from "../auth.ts";
 import { config } from "../config.ts";
 import { rooms } from "../hub.ts";
 import { subtree, type ItemRow } from "../access.ts";
-import { disconnectUserMachines, dropBoardTerminals, dropMachine, isMachineOnline } from "../terminals.ts";
-import { dropBoardTunnels, dropMachineTunnels } from "../tunnels.ts";
+import { disconnectUserMachines, dropBoardTerminals, dropMachine, dropUserTerminals, isMachineOnline } from "../terminals.ts";
+import { dropBoardTunnels, dropMachineTunnels, dropUserTunnels } from "../tunnels.ts";
 import { evictRoom, kickUser } from "../rooms.ts";
 import { dropUserTunnelSessions } from "../tunnelSessions.ts";
 import { HttpError, pid, publicUrl, str } from "../http.ts";
@@ -15,6 +15,7 @@ import { sendTestMail, smtpStatus } from "../mailer.ts";
 import { isEmail } from "../validate.ts";
 import { clearMfa, dropMfaTokensOf, mfaRequiredForAdmins } from "../mfa.ts";
 import { securityEvent } from "../securityLog.ts";
+import { serverVersion } from "../version.ts";
 
 /**
  * Administration is deliberately narrow: admins manage *accounts*, never content.
@@ -109,7 +110,7 @@ adminApi.get("/", async (_req, res) => {
   };
   const invites = db
     .prepare(
-      `SELECT i.token_hash AS id, i.note, i.expires_at AS expiresAt, i.created_at AS createdAt, u.name AS usedBy
+      `SELECT i.token_hash AS id, i.note, i.expires_at AS expiresAt, i.created_at AS createdAt, CASE WHEN i.used_at IS NOT NULL THEN COALESCE(u.name, 'un compte supprimé') END AS usedBy
        FROM invites i LEFT JOIN users u ON u.id = i.used_by ORDER BY i.created_at DESC LIMIT 50`,
     )
     .all();
@@ -117,6 +118,7 @@ adminApi.get("/", async (_req, res) => {
     users,
     invites,
     stats,
+    version: serverVersion,
     registrationOpen: getSetting("registration_open", "false") === "true",
     emailVerification: getSetting("email_verification", "true") === "true",
     mfaRequiredAdmins: mfaRequiredForAdmins(),
@@ -208,10 +210,15 @@ adminApi.post("/users/:id/mfa-reset", (req, res) => {
   res.json({ ok: true });
 });
 
-/** Removes a user and everything they own, closing live rooms, terminals and tunnels first. */
+/**
+ * Removes a user and everything they own, closing live rooms, terminals and tunnels first: also those
+ * they opened on other people's boards and machines, which nobody would answer for any more.
+ */
 export function purgeUser(id: string): void {
   kickUser(id, 4403, "compte supprimé");
   dropUserTunnelSessions(id);
+  dropUserTerminals(id);
+  dropUserTunnels(id);
   const roots = db.prepare("SELECT * FROM items WHERE owner_id = ? AND parent_id IS NULL").all(id) as ItemRow[];
   for (const root of roots) {
     for (const i of subtree(root.id)) {

@@ -25,7 +25,7 @@ let log = "";
 async function start(env: Record<string, string> = {}): Promise<void> {
   log = "";
   server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "server/src/index.ts")], {
-    env: { ...process.env, DATA_DIR: DATA, PORT: String(PORT), PROXY_PORT: String(PROXY_PORT), TLS: "auto", ...env },
+    env: { ...process.env, HOST: "127.0.0.1", DATA_DIR: DATA, PORT: String(PORT), PROXY_PORT: String(PROXY_PORT), TLS: "auto", ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   server.stdout!.on("data", (d) => (log += d));
@@ -128,7 +128,7 @@ try {
   const pair = (await get(`${base}/p/ABC234`, { ca: pem })).body;
   ok(pair.includes(`PIN='${tls.pin}'`) && pair.includes('--pinnedpubkey "$PIN"') && pair.includes('--pin "$PIN"') && !pair.includes("wget"), "/p/<code> épinglé, sans wget");
   const pairWin = (await get(`${base}/p/ABC234.ps1`, { ca: pem })).body;
-  ok(pairWin.includes(`$Pin = '${tls.pin}'`) && pairWin.includes("--pin $Pin") && pairWin.includes("--pair $Code"), "/p/<code>.ps1 épinglé (agent Windows)");
+  ok(pairWin.includes(`$Pin = '${tls.pin}'`) && pairWin.includes("--pin $Pin") && pairWin.includes("$env:EXCALIBASH_PAIR = $Code"), "/p/<code>.ps1 épinglé (agent Windows)");
 
   const boot = (await get(`https://127.0.0.1:${PROXY_PORT}/eb-proxy/boot.js`, { ca: pem })).body;
   ok(boot.includes(`"https://127.0.0.1:${PORT}/certificate.pem"`), "page de tunnel : lien vers le certificat");

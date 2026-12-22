@@ -192,7 +192,7 @@ func checkUpgrade(current, candidate string, allowDev bool) error {
 	}
 	switch {
 	case c == 0:
-		return errors.New("l'agent est déjà à jour")
+		return errUpToDate
 	case c < 0:
 		return fmt.Errorf("version %s plus ancienne que la version installée %s : retour en arrière refusé", candidate, current)
 	}
@@ -314,6 +314,9 @@ type reporter struct {
 }
 
 func (r *reporter) send(phase, text string, end bool, extra map[string]any) {
+	if r == nil { // --self-update: nobody to report to
+		return
+	}
 	r.n++
 	pl := map[string]any{"n": r.n, "phase": phase}
 	if text != "" {
@@ -337,7 +340,7 @@ func (u *updater) handle(msg message, out *outbox) {
 	if !ok || msg.Rid == "" || len(msg.Rid) > 64 {
 		return
 	}
-	if !tsInWindow(ts) {
+	if !tsFresh(ts) {
 		debugf("update %s: timestamp out of window", msg.Rid)
 		return
 	}
@@ -399,6 +402,47 @@ func (u *updater) handle(msg message, out *outbox) {
 		log.Printf("update: %s", msg)
 		rep.send("error", msg, true, nil)
 	}
+}
+
+var errUpToDate = errors.New("l'agent est déjà à jour")
+
+// runSelfUpdate is --self-update: the same checks as an update asked from the browser, from the
+// command line. Whatever starts the agent has to restart it.
+func runSelfUpdate(server, configPath string, insecure bool, rawPin string) int {
+	pin, err := parsePin(rawPin)
+	saved, cerr := loadConfig(configPath)
+	if err == nil && cerr == nil {
+		pin, err = savedPin(pin, saved)
+	}
+	if server == "" {
+		server = saved.Server
+	}
+	u := newUpdater(nil)
+	if u.key == nil && u.keyErr == nil {
+		return 4
+	}
+	var endpoint string
+	if err == nil {
+		endpoint, err = agentEndpoint(server)
+	}
+	if err == nil {
+		err = u.configure(endpoint, insecure, pin)
+	}
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		var v string
+		if _, v, err = u.install(ctx, nil); err == nil {
+			fmt.Printf("  version %s, signature vérifiée (avant : %s)\n", v, u.current)
+			return 0
+		}
+	}
+	if errors.Is(err, errUpToDate) {
+		fmt.Println("✓", err)
+		return 3
+	}
+	fmt.Fprintln(os.Stderr, "mise à jour :", err)
+	return 1
 }
 
 // install runs the whole procedure up to and including the swap of the executable, and returns

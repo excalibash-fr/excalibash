@@ -86,7 +86,7 @@ async function nameLoginFields(password: string, userId: string, pkcs8: Uint8Arr
 
 export type Registered = Session & { recoveryKey: string };
 /** Account created but the email is not verified yet: keys stay in memory until the code is accepted. */
-export type PendingRegistration = { needsVerification: true; email: string; keys: KeyPair; recoveryKey: string };
+export type PendingRegistration = { needsVerification: true; email: string; authKey: string; keys: KeyPair; recoveryKey: string };
 
 export async function register(o: {
   email: string;
@@ -119,21 +119,21 @@ export async function register(o: {
     ...(await nameLoginFields(o.password, id, kp.pkcs8)),
   });
   const keys = { priv: await importPrivateKey(kp.pkcs8), pub: kp.pub };
-  if (r.needsVerification || !r.user) return { needsVerification: true, email: o.email, keys, recoveryKey: formatRecoveryKey(recoveryRaw) };
+  if (r.needsVerification || !r.user) return { needsVerification: true, email: o.email, authKey, keys, recoveryKey: formatRecoveryKey(recoveryRaw) };
   await storeKeys(r.user.id, keys);
   return { user: r.user, keys, recoveryKey: formatRecoveryKey(recoveryRaw) };
 }
 
 /** Checks the emailed code, then keeps the keys on this device. */
-export async function verifyEmail(email: string, code: string, keys: KeyPair): Promise<Session> {
-  const r = await api.post<{ user: User }>("/auth/verify", { email, code });
+export async function verifyEmail(email: string, code: string, authKey: string, keys: KeyPair): Promise<Session> {
+  const r = await api.post<{ user: User }>("/auth/verify", { email, code, authKey });
   await storeKeys(r.user.id, keys);
   return { user: r.user, keys };
 }
 
 /** Verification for an account whose keys are not in memory (login path): the caller then logs in. */
-export async function checkCode(email: string, code: string): Promise<void> {
-  await api.post("/auth/verify", { email, code });
+export async function checkCode(email: string, code: string, password: string): Promise<void> {
+  await api.post("/auth/verify", { email, code, authKey: await authKeyFor(email, password) });
 }
 
 export async function resendCode(email: string): Promise<void> {

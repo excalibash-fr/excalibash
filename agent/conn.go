@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"regexp"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -220,7 +221,14 @@ func connectOnce(ctx context.Context, cfg config, mgr *manager) error {
 	}
 }
 
+// frameID is what the browser draws for sessions and tunnels. Anything else would be written as is in our log.
+var frameID = regexp.MustCompile(`^[\w-]{0,64}$`)
+
 func handle(msg message, mgr *manager, out *outbox) {
+	if !frameID.MatchString(msg.ID) {
+		log.Printf("frame ignored: invalid id %q", msg.ID)
+		return
+	}
 	switch msg.T {
 	case "open":
 		if msg.ID != "" {

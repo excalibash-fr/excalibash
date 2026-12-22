@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { db, tx } from "../db.ts";
 import { rateLimit, sha256 } from "../auth.ts";
 import { atLeast, getItem, isTrashed, roleOn } from "../access.ts";
-import { HttpError, blob, pid } from "../http.ts";
+import { HttpError, blob, pid, sendWithContent } from "../http.ts";
 import { flushRoom } from "../rooms.ts";
 import { isId22 } from "../validate.ts";
 
@@ -113,14 +113,12 @@ publicApi.get("/:token", (req, res) => {
     return;
   }
   const row = db.prepare("SELECT elements, files FROM boards WHERE id = ?").get(item.id) as { elements: string; files: string };
-  res.json({
+  sendWithContent(res, row, {
     boardId: item.id,
     publicId: link.public_id,
     epoch: link.key_epoch,
     wrappedKey: link.wrapped_key,
     encTitle: link.enc_title,
     updatedAt: fresh.updated_at,
-    elements: JSON.parse(row.elements),
-    files: JSON.parse(row.files),
   });
 });

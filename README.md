@@ -87,6 +87,8 @@ Les inscriptions sont fermées par défaut. Elles s'ouvrent dans **Administratio
 
 **Double authentification (TOTP)** : chaque compte peut l'activer dans **Mon compte → Double authentification** (application d'authentification, 10 codes de secours). Un administrateur peut la rendre obligatoire pour les administrateurs (**Administration → Sécurité**) et réinitialiser celle d'un utilisateur qui a perdu son appareil. Détails et limites : [docs/SECURITY.md](docs/SECURITY.md).
 
+**Mettre à jour le serveur** : `git pull` puis `docker compose up -d --build`. La page **Administration** affiche la version en service (dernier tag et commit, lus dans git à la construction) et l'heure du démarrage ; `git describe --tags --always` doit donner la même.
+
 ## Configuration
 
 Les variables se placent dans un fichier `.env` à côté de `docker-compose.yml` (ignoré par git).
@@ -107,8 +109,9 @@ Les variables se placent dans un fichier `.env` à côté de `docker-compose.yml
 | `CONTACT_EMAIL` `LEGAL_NAME` | vide | contact affiché sur la page Confidentialité |
 | `REGISTRATIONS_PER_HOUR` | `50` | plafond global d'inscriptions par heure |
 | `BIND_ADDR` | `127.0.0.1` | interface où les ports sont publiés. `0.0.0.0` pour un accès direct depuis le réseau |
-| `SETUP_CODE` | aléatoire | code exigé pour créer le premier compte (affiché dans les logs s'il n'est pas fixé) |
-| `TRUST_PROXY` | réseaux locaux | proxys dont l'en-tête `X-Forwarded-For` est cru (format Express `trust proxy`) |
+| `SETUP_CODE` | aléatoire | code exigé pour créer le premier compte, 8 lettres ou chiffres au moins (affiché dans les logs s'il n'est pas fixé) |
+| `TRUST_PROXY` | réseaux locaux ; `loopback` sans reverse proxy (`TLS=auto` et pas de `PUBLIC_URL`) | proxys dont l'en-tête `X-Forwarded-For` est cru : `true`, `false`, un nombre de proxys, ou des adresses |
+| `MEM_LIMIT` | `2g` | mémoire maximale du conteneur |
 | `HISTORY_KEEP` | `10` | nombre de dernières versions gardées par tableau (en plus de la dernière de chacun des `HISTORY_DAYS` derniers jours). `0` désactive l'historique |
 | `HISTORY_DAYS` | `7` | jours pendant lesquels la dernière version de chaque jour est conservée |
 | `HISTORY_MAX_MB` | `5` | taille maximale de l'historique d'un tableau (chiffrés distincts) : les plus anciennes versions sautent au-delà |
@@ -193,7 +196,7 @@ server {
 
 `proxy_set_header` remplace les en-têtes du même nom envoyés par le client. Avec BunkerWeb, ajouter les mêmes en-têtes au reverse proxy du service `*.tunnel.example.com`. Les tunnels créés avant ce mode (identifiants plus anciens) ne s'ouvrent pas en sous-domaine : les fermer et les recréer. Détails de sécurité : [docs/SECURITY.md](docs/SECURITY.md).
 
-Par défaut, `docker-compose.yml` ne publie les ports 6767 et 6768 que sur `127.0.0.1` : seul le reverse proxy, en 80 et 443, est exposé. Le volume `excalibash-data` contient toutes les données ; son contenu est chiffré.
+Par défaut, `docker-compose.yml` ne publie les ports 6767 et 6768 que sur `127.0.0.1` : seul le reverse proxy, en 80 et 443, est exposé. Le volume `excalibash-data` contient toutes les données. Les tableaux, noms de fichiers et terminaux y sont chiffrés, mais pas les emails, les noms des comptes, la liste des partages, le secret du serveur ni la clé TLS : protège ce volume et ses sauvegardes comme un secret.
 
 ## Ajouter une machine
 
@@ -205,7 +208,7 @@ curl -fsSL https://excalibash.example.com/p/7KQ4FD | sh
 
 L'agent génère sa clé sur place et affiche son empreinte, à comparer avec celle d'Excalibash avant de valider. Le code expire après 10 minutes et ne sert qu'une fois.
 
-L'agent est ensuite installé pour démarrer avec la machine : service système en root, service utilisateur avec *linger* sinon, `@reboot` dans la crontab sans systemd.
+L'agent est ensuite installé pour démarrer avec la machine : service système en root, service utilisateur avec *linger* sinon, `@reboot` dans la crontab sans systemd. En root, le programme va dans `/opt/excalibash/bin` et sa configuration dans `/etc/excalibash` ; sinon dans `~/.local/bin` et `~/.config/excalibash`.
 
 **Par copier-coller** donne une commande complète, avec une clé générée dans le navigateur.
 
@@ -226,6 +229,8 @@ curl -fsSL https://excalibash.example.com/update.sh | sh
 ```
 
 Elle remplace le programme et relance le service sans toucher à la clé ni au nom de la machine : elle reste appairée, ses shells en cours sont seulement interrompus. Pour un agent installé en root (service système), la lancer avec `sudo sh`. Si une fonction est refusée parce que l'agent est trop ancien, l'application affiche ce message et cette commande.
+
+Un agent compilé avec une clé de signature vérifie lui-même la nouvelle version et refuse un fichier non signé. Si l'instance ne publie pas (ou plus) d'agents signés, terminer la commande par `| EXCALIBASH_UNSIGNED=1 sh`.
 
 Si l'instance publie des agents signés ([docs/RELEASE.md](docs/RELEASE.md)), la page Machines propose **Mettre à jour (x → y)** et un tableau **Mettre à jour les agents** : l'agent télécharge la version, vérifie sa signature, se remplace et redémarre (les shells ouverts sont interrompus, la confirmation les compte). Sans clé de signature intégrée, seule la commande manuelle ci-dessus s'applique.
 
@@ -250,13 +255,13 @@ Les failles se signalent par une [alerte de sécurité privée](https://github.c
 
 ## Développement
 
-Prérequis : Node 24+ et Go 1.24+.
+Prérequis : Node 24+ et Go 1.26+.
 
 ```bash
 make -C agent dist
 (cd server && npm install)
 (cd web && npm install && npm run build)
-PORT=6767 DATA_DIR=./data-dev node server/src/index.ts
+HOST=127.0.0.1 PORT=6767 DATA_DIR=./data-dev node server/src/index.ts
 ```
 
 `npm run dev` dans `web/` lance Vite avec rechargement à chaud (port 5173, proxifié vers `https://127.0.0.1:6767` ; `BACKEND` change la cible).
@@ -265,7 +270,7 @@ PORT=6767 DATA_DIR=./data-dev node server/src/index.ts
 agent/   agent Go : PTY, chiffrement des flux, tunnels web, reconnexion
 server/  Node 24 + TypeScript natif : Express, ws, node:sqlite (relais aveugle)
 web/     React + Vite : WebCrypto, tableau de bord, Excalidraw, xterm.js
-tests/   scénario de bout en bout
+tests/   scénarios de bout en bout
 ```
 
 ```bash

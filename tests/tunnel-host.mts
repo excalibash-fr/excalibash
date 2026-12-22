@@ -64,7 +64,7 @@ async function register(email: string, name: string, password: string, setup?: s
   if (r.status !== 200) throw new Error(`register ${email}: ${JSON.stringify(r.body)}`);
   let user = r.body.user;
   if (r.body.needsVerification) {
-    const v = await api("POST", "/auth/verify", { email, code: mailCode(email) });
+    const v = await api("POST", "/auth/verify", { email, authKey, code: mailCode(email) });
     if (v.status !== 200) throw new Error(`verify ${email}: ${JSON.stringify(v.body)}`);
     user = v.body.user;
   }

@@ -96,9 +96,20 @@ export function Machines() {
     await renameMachine(keys, m.id, name.trim()).catch(toast.error);
     // The people it is shared with get the new name too (board links follow on the owner's next visit).
     const { shares } = await machineShares(m.id).catch(() => ({ shares: [] as MachineShare[] }));
+    // The new name goes with the machine's key: the user, not the server, says who already has it.
+    const names = shares.map((s) => s.name).join(", ");
+    if (
+      shares.length &&
+      !(await confirmDialog({
+        title: "Transmettre le nouveau nom ?",
+        text: `Cette machine est partagée avec : ${names}. Le nouveau nom leur est envoyé avec sa clé. Si tu n'as pas partagé la machine avec l'une de ces personnes, refuse et vérifie le partage.`,
+        confirm: "Transmettre",
+      }))
+    )
+      return load();
     const stale: string[] = [];
     for (const sh of shares) {
-      await shareMachine(user, keys, { ...m, name: name.trim() }, { id: sh.userId, email: sh.email, publicKey: sh.publicKey }, false, true).catch(() => stale.push(sh.name));
+      await shareMachine(user, keys, { ...m, name: name.trim() }, { id: sh.userId, name: sh.name, email: sh.email, publicKey: sh.publicKey }, false, true).catch(() => stale.push(sh.name));
     }
     if (stale.length) toast.error(`Nouveau nom non transmis à ${stale.join(", ")} (clé changée ou erreur) : partage à vérifier.`);
     load();
@@ -473,10 +484,22 @@ function FolderedList(p: {
   );
 }
 
+type Pairing = { code: string; command: string; windowsCommand?: string; expiresAt: number; plainHttp?: boolean };
+
+/** The install script would travel in clear: anyone on the path can replace it. */
+function PlainHttpWarning() {
+  return (
+    <p className="inline-error" role="alert">
+      Cette instance est servie en <b>http://</b>, sans chiffrement : quelqu'un sur le réseau peut remplacer le programme installé par cette commande. N'utilise-la que sur un réseau
+      de confiance, ou active le HTTPS (<code>TLS=auto</code>).
+    </p>
+  );
+}
+
 /** Pairing with a short code typed on the machine: for consoles without copy-paste. */
 function PairingModal({ onClose, onShare }: { onClose: () => void; onShare: (machineId: string) => void }) {
   const keys = useKeys();
-  const [pairing, setPairing] = useState<{ code: string; command: string; windowsCommand?: string; expiresAt: number } | null>(null);
+  const [pairing, setPairing] = useState<Pairing | null>(null);
   const [claim, setClaim] = useState<{ agentPub: string; agentName: string; fingerprint: string } | null>(null);
   const [name, setName] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -487,7 +510,7 @@ function PairingModal({ onClose, onShare }: { onClose: () => void; onShare: (mac
 
   useEffect(() => {
     api
-      .post<{ code: string; command: string; windowsCommand?: string; expiresAt: number }>("/machines/pairings")
+      .post<Pairing>("/machines/pairings")
       .then(setPairing)
       .catch((e) => {
         toast.error(e);
@@ -553,7 +576,7 @@ function PairingModal({ onClose, onShare }: { onClose: () => void; onShare: (mac
         <>
           <h2 className="display">Vérifie l'empreinte</h2>
           <p>
-            La machine <b>{claim.agentName || "inconnue"}</b> s'est présentée. Compare cette empreinte avec celle affichée sur son écran. Si elle est différente,
+            Une machine s'est présentée (nom annoncé, non vérifié : <b>{claim.agentName || "aucun"}</b>). Si la commande a affiché une erreur sur ta machine, refuse. Compare cette empreinte avec celle affichée sur son écran. Si elle est différente,
             quelqu'un d'autre a utilisé le code : refuse. Recopie ensuite le code de confirmation affiché sous l'empreinte : il ne passe jamais par le serveur.
           </p>
           <div className="pair-fp mono">{claim.fingerprint}</div>
@@ -593,6 +616,7 @@ function PairingModal({ onClose, onShare }: { onClose: () => void; onShare: (mac
           <p>Sur la machine (console Proxmox, VM sans presse-papiers…), tape cette commande :</p>
           {pairing ? (
             <>
+              {pairing.plainHttp && <PlainHttpWarning />}
               <div className="codebox pair-cmd">{pairing.command}</div>
               {/^curl -fsSL \S+ \| sh$/.test(pairing.command) && (
                 <p className="sub" style={{ margin: "8px 0 0" }}>
@@ -686,6 +710,7 @@ function EnrollmentModal({ enrollment, onClose, onShare }: { enrollment: Enrollm
         Lance cette commande sur la machine (Linux ou macOS). Elle contient la <b>clé privée</b> de l'agent, générée dans ton navigateur : elle n'a jamais été
         envoyée au serveur et ne sera plus jamais affichée. L'espace au début évite qu'elle reste dans l'historique du shell.
       </p>
+      {enrollment.server.startsWith("http://") && !/^http:\/\/(localhost|127\.|\[::1\])/.test(enrollment.server) && <PlainHttpWarning />}
       <Code text={base} />
       <p style={{ marginTop: 16 }}>Pour qu'il tourne en arrière-plan et redémarre tout seul (service systemd utilisateur) :</p>
       <Code text={`${base} --service`} />

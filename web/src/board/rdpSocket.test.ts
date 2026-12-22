@@ -1,6 +1,6 @@
 // Unit tests of the RDP socket over a terminal stream (pure, no framework):
 //   node --experimental-strip-types web/src/board/rdpSocket.test.ts
-import { RDP_INPUT_CHUNK, TermSocket, derLength, rdpSocketUrl, registerRdpSocket } from "./rdpSocket.ts";
+import { RDP_INPUT_CHUNK, TermSocket, answerUsesNla, derLength, rdpSocketUrl, registerRdpSocket } from "./rdpSocket.ts";
 
 let failures = 0;
 const ok = (cond: unknown, msg: string) => {
@@ -75,6 +75,31 @@ ok(derLength(Uint8Array.of(3, 0, 0, 19)) === -1 && derLength(Uint8Array.of(0x30,
   ok(f.unsubscribed, "désabonné du terminal");
   s.send(Uint8Array.of(1));
   ok(f.sent.length === 4, "plus d'envoi une fois fermé");
+}
+
+// NLA: read from the server's Connection Confirm; without it nothing is handed over before a yes.
+{
+  const answer = (type: number, proto: number, error = false) => {
+    const cc = [3, 0, 0, 19, 14, 0xd0, 0, 0, 0, 0, 0, type, 0, 8, 0, proto, 0, 0, 0];
+    const fields = [0xa0, 4, 2, 2, 0x0d, 0x3e, ...(error ? [0xa1, 7, 0x30, 5, 0xa0, 3, 2, 1, 2] : []), 0xa6, 21, 4, 19, ...cc];
+    return Uint8Array.of(0x30, fields.length, ...fields);
+  };
+  ok(answerUsesNla(answer(2, 2)) && answerUsesNla(answer(2, 8)), "NLA reconnu (HYBRID et HYBRID_EX)");
+  ok(!answerUsesNla(answer(2, 1)) && !answerUsesNla(answer(2, 0)) && !answerUsesNla(answer(0, 2)), "TLS seul, ou aucun choix du serveur : pas de NLA");
+  ok(answerUsesNla(answer(3, 5, true)) && !answerUsesNla(Uint8Array.of(0x30, 0)), "erreur de la passerelle laissée passer, réponse vide non");
+  for (const yes of [true, false]) {
+    const f = fakePort();
+    const s = new TermSocket("wss://x/n", f.port, "n", () => {}, (a) => answerUsesNla(a) || tick().then(() => yes));
+    const msgs: string[] = [];
+    s.onmessage = (e) => msgs.push(hex(e.data));
+    await tick();
+    f.listener.onData(answer(2, 1));
+    f.listener.onData(Uint8Array.of(0xaa));
+    const before = msgs.length;
+    await tick();
+    await tick();
+    ok(before === 0 && (yes ? msgs.length === 2 && msgs[1] === "aa" && s.readyState === 1 : msgs.length === 0 && s.readyState === 3), `sans NLA, ${yes ? "accord : le flux reprend dans l'ordre" : "refus : rien n'est transmis"}`);
+  }
 }
 
 // Closing from this side stops the session once.

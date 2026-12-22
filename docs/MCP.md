@@ -19,17 +19,19 @@ au serveur avec le même protocole chiffré. Le serveur voit une session de plus
   ou les autres, comme ssh. Qui lit ce fichier a accès à tes tableaux : protège-le comme une clé SSH.
 - **Session révocable.** C'est une session normale : `logout`, un changement de mot de passe ou la
   suppression du compte la coupent.
-- **Lecture seule par défaut.** Deux options à activer explicitement :
+- **Lecture seule par défaut.** Deux options à activer explicitement, toujours avec `--tableaux` (sinon le programme
+  refuse de démarrer) :
   - `--autoriser-saisie` : outil `ecrire_terminal` (taper dans un terminal, avec les droits de son utilisateur sur la machine) ;
   - `--autoriser-edition` : outil `ajouter_note` (ajouter un texte sur un tableau).
 - **Journal d'audit.** Chaque saisie et chaque note est ajoutée à `~/.config/excalibash/mcp-audit.log`
   (0600) et à stderr : date, tableau, terminal, longueur. **Jamais le texte tapé**, qui peut contenir un secret.
 - **Sorties non fiables.** Ce qu'affiche un terminal et ce qu'écrit un tableau peuvent contenir des
-  instructions destinées à tromper un modèle (injection de prompt). Les sorties de terminal sont précédées
-  d'un avertissement, mais la parade réelle est de garder `--autoriser-saisie` éteint, ou de valider chaque
+  instructions destinées à tromper un modèle (injection de prompt). Tout texte écrit par quelqu'un d'autre est précédé
+  d'un avertissement, débarrassé des caractères invisibles et encadré par une marque aléatoire, mais la parade réelle est de garder `--autoriser-saisie` éteint, ou de valider chaque
   appel à `ecrire_terminal` dans ton client MCP.
 - **Restriction par tableau.** `--tableaux <id,id>` limite tous les outils à ces tableaux (et retire
-  `lister_machines`, qui n'est lié à aucun tableau).
+  `lister_machines`, qui n'est lié à aucun tableau). `--tableaux tous` les accepte tous : un texte piégé sur un tableau
+  partagé pourrait alors faire agir le modèle sur un autre.
 - **Limites de débit.** 4 saisies par seconde au plus, 4096 caractères par saisie.
 - Les rôles du compte s'appliquent : un lecteur ne peut ni taper ni modifier (le serveur refuse aussi).
 
@@ -48,10 +50,14 @@ interactif, donne-le dans `EXCALIBASH_TOTP`. Un code ne sert qu'une fois : il fa
 
 **Instance au certificat auto-signé** : télécharge `https://<instance>/certificate.pem`, vérifie son
 empreinte comme pour le navigateur, puis lance les commandes avec `NODE_EXTRA_CA_CERTS=/chemin/certificate.pem`.
-La vérification TLS n'est jamais désactivée.
+La vérification TLS n'est jamais désactivée : le programme refuse de tourner avec `NODE_TLS_REJECT_UNAUTHORIZED=0`.
+Une adresse `http://` sur une autre machine est refusée à la connexion, sauf avec `login --http-en-clair`.
+
+Le fichier `excalibash-mcp.mjs` n'est pas signé : il vaut ce que vaut l'instance qui le sert.
 
 Autres commandes : `node excalibash-mcp.mjs statut` (état de la connexion) et `node excalibash-mcp.mjs logout`
-(ferme la session sur le serveur et supprime le fichier). `--config <chemin>` choisit un autre fichier.
+(ferme la session sur le serveur et supprime le fichier ; si le serveur ne répond pas, le fichier est gardé pour réessayer).
+Un nouveau `login` ferme la session précédente. `--config <chemin>` choisit un autre fichier.
 
 ## Configuration du client MCP
 
@@ -69,7 +75,7 @@ Le programme parle MCP sur stdin/stdout (`serve`, commande par défaut). Dans la
 ```
 
 Options à ajouter à `args` selon le besoin : `"--tableaux", "id1,id2"`, `"--autoriser-saisie"`,
-`"--autoriser-edition"`, `"--config", "/chemin/mcp.json"`.
+`"--autoriser-edition"` (ces deux-là exigent `--tableaux`), `"--config", "/chemin/mcp.json"`.
 
 ## Outils
 
@@ -84,4 +90,5 @@ Options à ajouter à `args` selon le besoin : `"--tableaux", "id1,id2"`, `"--au
 | `ajouter_note` | Ajoute un texte sur un tableau. Seulement avec `--autoriser-edition` |
 
 Un tableau se désigne par son identifiant ou son nom exact ; un nom ambigu renvoie la liste des candidats.
+`ecrire_terminal` demande l'identifiant complet du terminal : un titre peut être imité par un autre éditeur.
 Les connexions aux tableaux sont ouvertes à la demande et fermées après 10 minutes d'inactivité.

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,7 +33,33 @@ func TestKeygenAndSign(t *testing.T) {
 
 	dist := filepath.Join(dir, "dist")
 	os.MkdirAll(dist, 0o755)
-	os.WriteFile(filepath.Join(dist, "excalibash-agent-linux-amd64"), []byte("binary 2.0.0 bytes"), 0o755)
+	key := strings.TrimSpace(out.String())
+	build := func(goos, version, pub string) {
+		t.Helper()
+		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X 'main.releaseMark=excalibash-release|"+version+"|"+pub+"|'", "-o", filepath.Join(dist, "excalibash-agent-linux-amd64"), "../..")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOARCH=amd64", "GOOS="+goos)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	refused := func(why string, extra ...string) {
+		t.Helper()
+		if err := run(append([]string{"sign", "--key", keyFile, "--dist", dist, "--version", "2.0.0"}, extra...), &out, &errb); err == nil {
+			t.Error("signed " + why)
+		}
+	}
+	build("darwin", "2.0.0", key)
+	refused("another platform's program")
+	build("linux", "2.0.0-rc1", key)
+	refused("another version")
+	build("linux", "2.0.0", "")
+	refused("a program without a key")
+	build("linux", "2.0.0", "b3RoZXI=")
+	refused("a program with another key")
+	if err := run([]string{"sign", "--key", keyFile, "--dist", dist, "--version", "2.0.0", "--next-pubkey", "b3RoZXI="}, &out, &errb); err != nil {
+		t.Errorf("planned rotation: %v", err)
+	}
+	build("linux", "2.0.0", key)
 	if err := run([]string{"sign", "--key", keyFile, "--dist", dist, "--version", "3.0.0"}, &out, &errb); err == nil {
 		t.Error("signed a binary that lacks the version")
 	}
@@ -46,7 +73,7 @@ func TestKeygenAndSign(t *testing.T) {
 		t.Error("signature does not verify")
 	}
 	var m manifest
-	if json.Unmarshal(raw, &m) != nil || m.Version != "2.0.0" || m.Files["linux-amd64"].Size != 18 || len(m.Files["linux-amd64"].SHA256) != 64 {
+	if json.Unmarshal(raw, &m) != nil || m.Version != "2.0.0" || m.Files["linux-amd64"].Size < 1<<20 || len(m.Files["linux-amd64"].SHA256) != 64 {
 		t.Errorf("manifest: %s", raw)
 	}
 }

@@ -58,7 +58,7 @@ export function ShareModal({ node, onClose, giving = false }: { node: Node; onCl
   const changeRole = async (m: Member, next: Role) => {
     setBusy(m.userId);
     try {
-      await shareItem(ctx, node.id, { id: m.userId, email: m.email, publicKey: m.publicKey }, next, false, true);
+      await shareItem(ctx, node.id, { id: m.userId, name: m.name, email: m.email, publicKey: m.publicKey }, next, false, true);
       await load();
     } catch (e) {
       toast.error(e);
@@ -186,7 +186,7 @@ export function ShareModal({ node, onClose, giving = false }: { node: Node; onCl
                     {m.name} {m.userId === ctx.user.id && <span className="badge">toi</span>}
                   </div>
                   <div className="sub mono" title="Empreinte de sa clé publique">
-                    {m.email} · {m.fingerprint.slice(0, 19)}…
+                    {m.email && `${m.email} · `}{m.fingerprint.slice(0, 19)}…
                   </div>
                   {busy?.startsWith(`${m.userId}:`) && (
                     <div className="sub" style={{ color: "var(--brand)" }}>

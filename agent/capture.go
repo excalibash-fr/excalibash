@@ -166,6 +166,7 @@ func (h *fileHub) capture(x *xfer, op fileOp) {
 	defer cancel()
 	x.stop.Store(&cancel)
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = childEnv()
 	prepareGroup(cmd)
 	var group atomic.Pointer[procGroup] // set right after Start; Cancel may run before
 	cmd.Cancel = func() error {         // flushes, then exits
