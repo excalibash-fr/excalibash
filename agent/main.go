@@ -18,6 +18,10 @@ import (
 
 var version = "dev"
 
+// releaseMark is set at build time to "excalibash-release|<version>|<updatePubKey>|": excalibash-sign
+// reads it in the binary to refuse one built for another version or with another key.
+var releaseMark = "unset"
+
 // activeTrial watches a process started by a self-update (nil otherwise); rolledBack is the note
 // a restored agent adds to its hello.
 var (
@@ -48,14 +52,17 @@ func main() {
 	name := flag.String("name", os.Getenv("EXCALIBASH_NAME"), "display name of this machine (env EXCALIBASH_NAME, default hostname)")
 	key := flag.String("key", os.Getenv("EXCALIBASH_KEY"), "machine private key, base64url (env EXCALIBASH_KEY)")
 	keyFile := flag.String("key-file", "", "file containing the machine private key")
-	pairCode := flag.String("pair", "", "pair this machine with a short code shown in Excalibash")
+	pairCode := flag.String("pair", os.Getenv("EXCALIBASH_PAIR"), "pair this machine with a short code shown in Excalibash (env EXCALIBASH_PAIR)")
 	pairOnly := flag.Bool("pair-only", false, "with --pair: save the configuration and exit (used by the installer)")
 	configPath := flag.String("config", defaultConfigPath(), "where a paired agent keeps its configuration")
 	insecure := flag.Bool("insecure", false, "skip TLS certificate verification")
 	pinFlag := flag.String("pin", os.Getenv("EXCALIBASH_PIN"), "accept only the server certificate with this public key, sha256//<base64> as curl --pinnedpubkey (env EXCALIBASH_PIN)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	asService := flag.Bool("service", false, "Windows: run under the service manager, supervising the agent (used by the installer)")
+	selfUpdate := flag.Bool("self-update", false, "install the signed version published by the server, then exit: 0 installed, 3 already up to date, 4 no signing key in this build (used by update.sh)")
 	flag.Parse()
+	os.Unsetenv("EXCALIBASH_PAIR")
+	debugf("build %s", releaseMark)
 	configDir = filepath.Dir(*configPath)
 
 	if *asService {
@@ -68,6 +75,9 @@ func main() {
 	if *showVersion {
 		fmt.Println(version)
 		return
+	}
+	if *selfUpdate {
+		os.Exit(runSelfUpdate(*server, *configPath, *insecure, *pinFlag))
 	}
 	// Arguments are visible to every local user (ps, /proc/<pid>/cmdline) and stay in shell history.
 	flag.Visit(func(f *flag.Flag) {

@@ -32,6 +32,15 @@ $Data = Join-Path $env:ProgramData 'Excalibash'
 $Bin = Join-Path $Dir 'excalibash-agent.exe'
 $Config = Join-Path $Data 'agent.json'
 $Service = 'excalibash-agent'
+
+# Any account can create a folder in ProgramData, and keeps full control of what it created: a
+# folder prepared before us would give it the machine key and the SYSTEM service.
+function Test-Trusted($Path) {
+  $Item = Get-Item -LiteralPath $Path -Force
+  if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+  $Owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+  return @('S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) -contains $Owner
+}
 `;
 
 /** Installer for `irm …/p/<code>.ps1 | iex`: download the agent, pair, then run it as a service. */
@@ -47,9 +56,21 @@ $Arch = $env:PROCESSOR_ARCHITEW6432
 if (-not $Arch) { $Arch = $env:PROCESSOR_ARCHITECTURE }
 switch ($Arch) { 'AMD64' { $Arch = 'amd64' } 'ARM64' { $Arch = 'arm64' } default { throw "Architecture non supportée : $Arch" } }
 
-New-Item -ItemType Directory -Force -Path $Dir, $Data | Out-Null
-# The machine key stays readable by SYSTEM and Administrators only.
-icacls $Data /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+# The machine key stays readable by SYSTEM and Administrators only: the folder is created with these
+# rights, and one that already exists must already be theirs, with all it contains.
+$Acl = New-Object Security.AccessControl.DirectorySecurity
+$Acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+if (-not (Test-Path -LiteralPath $Data)) {
+  if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::Create((New-Object IO.DirectoryInfo $Data), $Acl) }
+  else { [IO.Directory]::CreateDirectory($Data, $Acl) | Out-Null }
+}
+$Refused = "$Data a été créé par un autre compte que l'administrateur : regarde ce qu'il contient, supprime-le, puis recommence."
+if (-not (Test-Trusted $Data)) { throw $Refused }
+Set-Acl -LiteralPath $Data -AclObject $Acl
+foreach ($Item in Get-ChildItem -LiteralPath $Data -Force) {
+  if (-not (Test-Trusted $Item.FullName)) { throw $Refused }
+}
 
 $Existing = Get-Service -Name $Service -ErrorAction SilentlyContinue
 if ($Existing) { Stop-Service -Name $Service -Force -ErrorAction SilentlyContinue }
@@ -58,8 +79,11 @@ Write-Host "-> téléchargement de l'agent windows/$Arch"
 Invoke-WebRequest -UseBasicParsing -Uri "$Server/downloads/excalibash-agent-windows-$Arch" -OutFile "$Bin.tmp"
 Move-Item -Force -Path "$Bin.tmp" -Destination $Bin
 
-& $Bin --server $Server${pin ? " --pin $Pin" : ""} --pair $Code --pair-only --name $env:COMPUTERNAME --config $Config
-if ($LASTEXITCODE -ne 0) { throw "Appairage échoué." }
+$env:EXCALIBASH_PAIR = $Code # not an argument: those are readable by other accounts
+& $Bin --server $Server${pin ? " --pin $Pin" : ""} --pair-only --name $env:COMPUTERNAME --config $Config
+$Paired = $LASTEXITCODE
+Remove-Item Env:EXCALIBASH_PAIR
+if ($Paired -ne 0) { throw "Appairage échoué." }
 
 $BinPath = '"' + $Bin + '" --service --config "' + $Config + '"'
 if ($Existing) {
@@ -88,6 +112,7 @@ ${preamble}if (Get-Service -Name $Service -ErrorAction SilentlyContinue) {
 }
 Start-Sleep -Seconds 1
 if (Test-Path $Dir) { Remove-Item -Recurse -Force -Path $Dir; Write-Host "OK : programme supprimé ($Dir)" }
+if ((Test-Path $Data) -and -not (Test-Trusted $Data)) { throw "$Data n'appartient pas à l'administrateur : supprime-le à la main." }
 if (Test-Path $Data) { Remove-Item -Recurse -Force -Path $Data; Write-Host "OK : configuration et clés supprimées ($Data)" }
 Write-Host "Agent Excalibash retiré de cette machine."
 `;

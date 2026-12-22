@@ -139,7 +139,7 @@ func (m *manager) sendOutput(s *session, data []byte) bool {
 	}
 	frame, err := s.outputFrame(data)
 	if err != nil {
-		log.Printf("encrypt %q: %v", s.id, err)
+		log.Printf("encrypt %s: %v", s.id, err)
 		return true // drop: retrying would fail the same way
 	}
 	return m.out.send(frame)
@@ -228,7 +228,7 @@ func (m *manager) open(msg message, out *outbox) {
 	}
 	key, t, err := m.openKey(msg.ID, msg.Key)
 	if err != nil {
-		log.Printf("open %q: %v", msg.ID, err)
+		log.Printf("open %s: %v", msg.ID, err)
 		text := "clé de terminal invalide"
 		if errors.Is(err, errTarget) {
 			text = err.Error()
@@ -242,7 +242,7 @@ func (m *manager) open(msg message, out *outbox) {
 	if t != nil {
 		src = startRemote(*t, cols, rows)
 	} else if src, err = startLocal(cols, rows); err != nil {
-		log.Printf("open %q: %v", msg.ID, err)
+		log.Printf("open %s: %v", msg.ID, err)
 		out.send(message{T: "exit", ID: msg.ID, Code: intPtr(-1), Error: err.Error()})
 		return
 	}
@@ -253,7 +253,7 @@ func (m *manager) open(msg message, out *outbox) {
 		s.in = newInputQueue()
 		go func() { _, _ = io.Copy(src, s.in) }()
 	}
-	log.Printf("session %q started (%s)", s.id, src.describe())
+	log.Printf("session %s started (%s)", s.id, src.describe())
 	out.send(message{T: "opened", ID: s.id, Pid: src.pid()})
 	m.mu.Lock()
 	m.sessions[s.id] = s
@@ -293,7 +293,7 @@ func (m *manager) pump(s *session) {
 	s.src.close()
 	<-readDone
 
-	log.Printf("session %q exited (%d)", s.id, code)
+	log.Printf("session %s exited (%d)", s.id, code)
 	m.emitExit(s, code)
 }
 
@@ -303,7 +303,7 @@ func (m *manager) rekey(msg message) {
 	// A remote session keeps its target: only the key is taken from the new payload.
 	key, _, err := m.openKey(msg.ID, msg.Key)
 	if err != nil {
-		log.Printf("rekey %q: invalid terminal key", msg.ID)
+		log.Printf("rekey %s: invalid terminal key", msg.ID)
 		return
 	}
 	m.mu.Lock()
@@ -361,7 +361,7 @@ func (m *manager) input(msg message) {
 		_, err = src.Write(pt)
 	}
 	if err != nil && !errors.Is(err, os.ErrClosed) {
-		log.Printf("input %q: %v", msg.ID, err)
+		log.Printf("input %s: %v", msg.ID, err)
 	}
 }
 
@@ -410,7 +410,9 @@ func (m *manager) closeAll() {
 }
 
 // childEnv is the environment of the programs the agent starts: its own, without its secrets.
-func childEnv() []string { return filterEnv(os.Environ(), "EXCALIBASH_TOKEN", "EXCALIBASH_KEY") }
+func childEnv() []string {
+	return filterEnv(os.Environ(), "EXCALIBASH_TOKEN", "EXCALIBASH_KEY", "EXCALIBASH_PAIR")
+}
 
 func shellEnv() []string {
 	return append(filterEnv(childEnv(), "TERM", "COLORTERM"), "TERM=xterm-256color", "COLORTERM=truecolor", "EXCALIBASH=1")

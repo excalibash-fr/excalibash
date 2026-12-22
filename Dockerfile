@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- Agent binaries (offered for download) ------------------------------------
-FROM golang:1.24-alpine AS agent
+FROM golang:1.26-alpine AS agent
 RUN apk add --no-cache make git
 WORKDIR /src
 COPY agent/go.mod agent/go.sum ./

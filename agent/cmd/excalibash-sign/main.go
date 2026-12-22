@@ -15,6 +15,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -69,10 +70,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 		key := fs.String("key", "", "private key file written by keygen")
 		dist := fs.String("dist", "agent/dist", "directory holding excalibash-agent-<os>-<arch>")
 		ver := fs.String("version", "", "version the binaries were built with (make VERSION=...)")
+		next := fs.String("next-pubkey", "", "key rotation only: the new public key these binaries were built with")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		return sign(*key, *dist, *ver, time.Now(), stdout)
+		return sign(*key, *dist, *ver, *next, time.Now(), stdout)
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }
@@ -111,14 +113,42 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 	return ed25519.NewKeyFromSeed(seed), nil
 }
 
+// checkBinary refuses what agents could not live with once installed: another platform's program,
+// another version (it would loop on "outdated"), or one that does not know the key that signs
+// (it could never update itself again).
+func checkBinary(b []byte, platform, version, pub string) error {
+	info, err := buildinfo.Read(bytes.NewReader(b))
+	if err != nil {
+		return errors.New("ce n'est pas un programme Go")
+	}
+	set := map[string]string{}
+	for _, s := range info.Settings {
+		set[s.Key] = s.Value
+	}
+	if got := set["GOOS"] + "-" + set["GOARCH"]; got != platform {
+		return fmt.Errorf("programme %s, pas %s", got, platform)
+	}
+	if !bytes.Contains(b, []byte("excalibash-release|"+version+"|")) {
+		return fmt.Errorf("n'a pas été construit pour la version %q : reconstruis-le avec VERSION=%s", version, version)
+	}
+	if !bytes.Contains(b, []byte("excalibash-release|"+version+"|"+pub+"|")) {
+		return errors.New("n'a pas été construit avec la clé publique qui correspond à cette clé privée (UPDATE_PUBKEY) ; pour une rotation prévue : --next-pubkey <nouvelle clé>")
+	}
+	return nil
+}
+
 // sign builds and signs the manifest of every platform binary found in dist.
-func sign(keyPath, dist, version string, now time.Time, stdout io.Writer) error {
+func sign(keyPath, dist, version, nextPub string, now time.Time, stdout io.Writer) error {
 	if keyPath == "" || version == "" {
 		return errors.New("sign needs --key and --version")
 	}
 	priv, err := readKey(keyPath)
 	if err != nil {
 		return err
+	}
+	pub := base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey))
+	if nextPub != "" {
+		pub = nextPub
 	}
 	m := manifest{Version: version, Date: now.UTC().Format(time.RFC3339), Files: map[string]entry{}}
 	for _, p := range platforms {
@@ -133,9 +163,8 @@ func sign(keyPath, dist, version string, now time.Time, stdout io.Writer) error 
 		if len(b) == 0 || len(b) > maxBinary {
 			return fmt.Errorf("%s : taille invalide (%d octets)", path, len(b))
 		}
-		// A binary built with another VERSION would make the agent loop on "outdated": refuse.
-		if !bytes.Contains(b, []byte(version)) {
-			return fmt.Errorf("%s ne contient pas la version %q : reconstruis-le avec VERSION=%s", path, version, version)
+		if err := checkBinary(b, p, version, pub); err != nil {
+			return fmt.Errorf("%s : %w", path, err)
 		}
 		sum := sha256.Sum256(b)
 		m.Files[p] = entry{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(b))}

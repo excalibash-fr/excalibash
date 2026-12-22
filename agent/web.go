@@ -108,7 +108,7 @@ func (w *webHub) open(msg message) {
 	}
 	pt, err := unbox(w.auth, data, "eb:web:"+msg.ID)
 	if err != nil {
-		log.Printf("web %q: invalid tunnel key", msg.ID)
+		log.Printf("web %s: invalid tunnel key", msg.ID)
 		return
 	}
 	var spec struct {
@@ -125,7 +125,7 @@ func (w *webHub) open(msg message) {
 	target, err2 := url.Parse(spec.URL)
 	if err != nil || err2 != nil || len(key) != keyLen || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" ||
 		!hostHeaderOK(spec.HostHeader) {
-		log.Printf("web %q: invalid tunnel spec", msg.ID)
+		log.Printf("web %s: invalid tunnel spec", msg.ID)
 		return
 	}
 	t := &tunnel{key: key, target: target, insecure: spec.Insecure, hostHeader: spec.HostHeader, legacyTLS: spec.LegacyTLS}
@@ -144,7 +144,7 @@ func (w *webHub) open(msg message) {
 	if old != nil {
 		old.transport.CloseIdleConnections()
 	}
-	log.Printf("web %q: tunnel to %s", msg.ID, target.Redacted())
+	log.Printf("web %s: tunnel to %s", msg.ID, target.Redacted())
 }
 
 func (w *webHub) close(id string) {

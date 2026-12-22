@@ -2,7 +2,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 # Public release key (base64 of the 32 raw bytes, from `excalibash-sign keygen`). Without it the
 # agent cannot update itself (see docs/RELEASE.md).
 UPDATE_PUBKEY ?=
-LDFLAGS := -s -w -X main.version=$(VERSION) -X main.updatePubKey=$(UPDATE_PUBKEY)
+LDFLAGS := -s -w -X main.version=$(VERSION) -X main.updatePubKey=$(UPDATE_PUBKEY) -X 'main.releaseMark=excalibash-release|$(VERSION)|$(UPDATE_PUBKEY)|'
 DIST ?= dist
 TARGETS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 
